@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:drift/drift.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../../core/database/app_database.dart';
 
@@ -18,6 +19,26 @@ class SyncWorker {
   // queued profile update was still only local.
   Future<void> _syncChain = Future<void>.value();
   StreamSubscription? _autoSyncSubscription;
+  Future<String>? _deviceIdFuture;
+
+  Future<String> _getDeviceId() {
+    return _deviceIdFuture ??= () async {
+      final directory = await getApplicationSupportDirectory();
+      final file = File('${directory.path}/device_id');
+      try {
+        final existing = (await file.readAsString()).trim();
+        if (RegExp(
+          r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$',
+        ).hasMatch(existing)) {
+          return existing;
+        }
+      } catch (_) {}
+      final generated = const Uuid().v4();
+      await directory.create(recursive: true);
+      await file.writeAsString(generated, flush: true);
+      return generated;
+    }();
+  }
 
   void listenToPendingOperations() {
     _autoSyncSubscription?.cancel();
@@ -42,6 +63,56 @@ class SyncWorker {
     _autoSyncSubscription?.cancel();
   }
 
+  /// Older releases stored invoice receipt images only as local files. Queue
+  /// a normal invoice update for those files so they are uploaded once and
+  /// become available on the owner's other devices.
+  Future<void> _queueLegacyInvoiceReceiptUploads(
+    String userId,
+    String businessId,
+  ) async {
+    final invoices =
+        await (_database.select(_database.invoices)..where(
+              (invoice) =>
+                  invoice.businessId.equals(businessId) &
+                  invoice.paperReceiptImage.isNotNull(),
+            ))
+            .get();
+    for (final invoice in invoices) {
+      final value = invoice.paperReceiptImage?.trim();
+      if (value == null || value.isEmpty || value.startsWith('$userId/')) {
+        continue;
+      }
+      final file = File(value);
+      if (!await file.exists()) continue;
+      final queued =
+          await (_database.select(_database.syncOperations)..where(
+                (operation) =>
+                    operation.entityType.equals('invoice') &
+                    operation.entityId.equals(invoice.id) &
+                    // Once a legacy receipt migration has created an
+                    // InvoiceUpdated operation, do not create another one on
+                    // the next startup. This must include synced operations;
+                    // checking only non-synced rows caused an upload loop.
+                    operation.operationType.equals('InvoiceUpdated'),
+              ))
+              .get();
+      if (queued.isNotEmpty) continue;
+      await _database
+          .into(_database.syncOperations)
+          .insert(
+            SyncOperationsCompanion.insert(
+              id: const Uuid().v4(),
+              businessId: Value(businessId),
+              entityType: 'invoice',
+              entityId: invoice.id,
+              operationType: 'InvoiceUpdated',
+              payloadJson: '{}',
+              createdAt: DateTime.now().toUtc(),
+            ),
+          );
+    }
+  }
+
   Future<void> restoreAccount({String? expectedUserId}) async {
     final user = _client.auth.currentUser;
     if (user == null || (expectedUserId != null && user.id != expectedUserId)) {
@@ -49,9 +120,11 @@ class SyncWorker {
     }
 
     final now = DateTime.now().toUtc();
-    // Retry queued failures when the app starts, preserving the existing
-    // offline-first behavior.
-    await _requeueTransientFailures(force: true);
+    // On startup, honor the retry back-off. Explicitly tapping Retry is the
+    // only path that force-requeues a failed operation. Requeueing every
+    // failure on every app launch caused the same invoice to be uploaded and
+    // reported as backed up repeatedly while the network was unavailable.
+    await _requeueTransientFailures(force: false);
 
     await _database
         .into(_database.userAccounts)
@@ -100,13 +173,19 @@ class SyncWorker {
             );
       } else {
         final keep = sessions.first;
-        if (keep.activeBusinessId != activeId) {
+        final activeBusiness = localBusinesses.firstWhere(
+          (business) => business.id == activeId,
+          orElse: () => localBusinesses.first,
+        );
+        if (keep.activeBusinessId != activeId ||
+            keep.localeCode != activeBusiness.preferredLanguage) {
           await (_database.update(
             _database.localSessions,
           )..where((row) => row.id.equals(keep.id))).write(
             LocalSessionsCompanion(
               accountId: Value(user.id),
               activeBusinessId: Value(activeId),
+              localeCode: Value(activeBusiness.preferredLanguage),
               updatedAt: Value(now),
             ),
           );
@@ -119,7 +198,13 @@ class SyncWorker {
         }
       }
 
-      syncBusiness(activeId);
+      // Retry every business owned by this account, not only the currently
+      // selected one. This is important after an offline edit on another
+      // business: reopening the app should resume its upload automatically.
+      for (final business in localBusinesses) {
+        await _queueLegacyInvoiceReceiptUploads(user.id, business.id);
+        unawaited(syncBusiness(business.id));
+      }
     }
 
     // 2. Fetch cloud snapshot. Wrapped in try-catch so network RPC delays or timeouts
@@ -367,9 +452,21 @@ class SyncWorker {
                   termsAndConditions: Value(
                     getVal(row, 'terms_and_conditions', 'termsAndConditions'),
                   ),
-                  logoImage: Value(getVal(row, 'logo_image', 'logoImage')),
+                  logoImage: Value(
+                    await _restoreBusinessAsset(
+                      getVal(row, 'logo_image', 'logoImage'),
+                      user.id,
+                      bId,
+                      'logo',
+                    ),
+                  ),
                   paymentQrImage: Value(
-                    getVal(row, 'payment_qr_image', 'paymentQrImage'),
+                    await _restoreBusinessAsset(
+                      getVal(row, 'payment_qr_image', 'paymentQrImage'),
+                      user.id,
+                      bId,
+                      'qr',
+                    ),
                   ),
                   preferredLanguage: Value(langToUse),
                   createdAt: getDate(row, 'created_at', 'createdAt'),
@@ -490,6 +587,10 @@ class SyncWorker {
                 parsedReceipt ??= parts[1].trim();
               }
             }
+            parsedReceipt = await _restoreInvoiceReceiptImage(
+              parsedReceipt,
+              invId,
+            );
             await _database
                 .into(_database.invoices)
                 .insertOnConflictUpdate(
@@ -616,6 +717,42 @@ class SyncWorker {
                     ),
                   ),
                 );
+          }
+          // Reconcile the denormalized invoice counter against active payment
+          // rows after cloud restore. This repairs older or partially synced
+          // data instead of trusting an inconsistent paid_paise value.
+          for (final row in invoices) {
+            final invId = getVal(row, 'id', 'id');
+            if (invId == null || protectedInvoiceIds.contains(invId)) continue;
+            final localInvoice =
+                await (_database.select(_database.invoices)..where(
+                      (i) =>
+                          i.id.equals(invId) & i.businessId.equals(businessId),
+                    ))
+                    .getSingleOrNull();
+            if (localInvoice == null) continue;
+            final localPayments =
+                await (_database.select(_database.payments)..where(
+                      (p) =>
+                          p.invoiceId.equals(invId) &
+                          p.businessId.equals(businessId) &
+                          p.deletedAt.isNull(),
+                    ))
+                    .get();
+            final reconciledPaid = localPayments.fold<int>(
+              0,
+              (sum, payment) => sum + payment.amountPaise,
+            );
+            if (localInvoice.paidPaise != reconciledPaid) {
+              await (_database.update(
+                _database.invoices,
+              )..where((i) => i.id.equals(invId))).write(
+                InvoicesCompanion(
+                  paidPaise: Value(reconciledPaid),
+                  updatedAt: Value(DateTime.now().toUtc()),
+                ),
+              );
+            }
           }
           final income = allIncome.where(
             (r) => getVal(r, 'business_id', 'businessId') == businessId,
@@ -831,7 +968,10 @@ class SyncWorker {
     try {
       // Automatic sync honours retry back-off. Explicit retryFailedOperations
       // performs the force requeue before calling this method.
-      await _requeueTransientFailures(businessId: businessId, force: true);
+      // Automatic/background sync must honor retry back-off. The explicit
+      // retry action calls retryFailedOperations(), which intentionally uses
+      // force=true.
+      await _requeueTransientFailures(businessId: businessId, force: false);
       int processedBatches = 0;
       while (processedBatches < 20) {
         final operations =
@@ -848,7 +988,7 @@ class SyncWorker {
                 .get();
         if (operations.isEmpty) break;
         processedBatches++;
-        final deviceId = session.user.id;
+        final deviceId = await _getDeviceId();
         final payload = <Map<String, Object?>>[];
         final buildableOperations = <SyncOperation>[];
         for (final operation in operations) {
@@ -861,11 +1001,17 @@ class SyncWorker {
               await _markSynced(operation.id);
             }
           } catch (error) {
-            await _markFailed(operation.id, 'Unbuildable payload: $error');
+            await _markFailed(
+              operation.id,
+              'Unbuildable payload: $error',
+              permanent: !_isTransientFailureReason(error.toString()),
+            );
+            if (_isTransientFailureReason(error.toString())) break;
           }
         }
         if (payload.isEmpty) break;
         bool edgeSucceeded = false;
+        var transportFailure = false;
         FunctionResponse? result;
         try {
           result = await _client.functions.invoke(
@@ -878,16 +1024,14 @@ class SyncWorker {
             edgeSucceeded = true;
           }
         } on FunctionException catch (fe) {
+          transportFailure = true;
           if (fe.status == 401) {
             try {
               final refreshed = await _client.auth.refreshSession();
               if (refreshed.session != null) {
                 result = await _client.functions.invoke(
                   'sync',
-                  body: {
-                    'deviceId': refreshed.session!.user.id,
-                    'operations': payload,
-                  },
+                  body: {'deviceId': deviceId, 'operations': payload},
                 );
                 if (result.status == 200 &&
                     result.data is Map &&
@@ -899,7 +1043,9 @@ class SyncWorker {
               }
             } catch (_) {}
           }
-        } catch (_) {}
+        } catch (_) {
+          transportFailure = true;
+        }
 
         if (edgeSucceeded && result != null) {
           final body = result.data is Map
@@ -938,7 +1084,7 @@ class SyncWorker {
               if (_isAlreadyApplied(operation.operationType, reason)) {
                 await _markSynced(operation.id);
               } else {
-                await _markFailed(operation.id, reason);
+                await _markFailed(operation.id, reason, permanent: true);
               }
             }
           }
@@ -967,15 +1113,20 @@ class SyncWorker {
                   if (_isAlreadyApplied(operation.operationType, reason)) {
                     await _markSynced(operation.id);
                   } else {
-                    await _markFailed(operation.id, reason);
+                    await _markFailed(operation.id, reason, permanent: true);
                   }
                 }
               } catch (error) {
                 // RPC failed due to network outage or permissions; keep pending to retry
+                transportFailure = true;
               }
             }
           }
         }
+        // A network outage must end this pass. Pending rows are intentionally
+        // left untouched and the periodic retry will try again later; without
+        // this break the same batch can spin indefinitely while offline.
+        if (transportFailure) break;
       }
     } catch (error) {
       // Network outages, 503 errors, timeouts, or socket exceptions do NOT
@@ -1020,6 +1171,13 @@ class SyncWorker {
     }
     final operations = await query.get();
     for (final operation in operations) {
+      // Older builds incorrectly marked network/storage failures as permanent
+      // while building an image payload. Recover those safely, but leave real
+      // validation, ownership, and unsupported-operation conflicts for review.
+      if (operation.status.startsWith('failed_permanent:') &&
+          !_isTransientFailureReason(operation.status)) {
+        continue;
+      }
       await (_database.update(
         _database.syncOperations,
       )..where((row) => row.id.equals(operation.id))).write(
@@ -1029,6 +1187,20 @@ class SyncWorker {
         ),
       );
     }
+  }
+
+  bool _isTransientFailureReason(String reason) {
+    final value = reason.toLowerCase();
+    return value.contains('socketexception') ||
+        value.contains('clientexception') ||
+        value.contains('failed host lookup') ||
+        value.contains('no address associated with hostname') ||
+        value.contains('timeoutexception') ||
+        value.contains('network') ||
+        value.contains('connection') ||
+        value.contains('storage') ||
+        value.contains('503') ||
+        value.contains('temporarily unavailable');
   }
 
   bool _isAlreadyApplied(String _, String reason) {
@@ -1053,7 +1225,7 @@ class SyncWorker {
           database.businesses,
         )..where((e) => e.id.equals(entityId))).getSingleOrNull();
         if (b != null) {
-          payload = _businessPayload(b);
+          payload = await _businessPayload(b);
         } else if (operation.payloadJson.isNotEmpty) {
           try {
             final raw =
@@ -1084,7 +1256,9 @@ class SyncWorker {
         final b = await (database.select(
           database.businesses,
         )..where((e) => e.id.equals(entityId))).getSingleOrNull();
-        if (b != null) payload = {..._businessPayload(b), 'expectedVersion': 1};
+        if (b != null) {
+          payload = {...await _businessPayload(b), 'expectedVersion': 1};
+        }
         break;
 
       case 'BusinessDeleted':
@@ -1093,7 +1267,7 @@ class SyncWorker {
         )..where((e) => e.id.equals(entityId))).getSingleOrNull();
         if (b != null) {
           payload = {
-            ..._businessPayload(b),
+            ...await _businessPayload(b),
             'deletedAt': (b.deletedAt ?? DateTime.now().toUtc())
                 .toIso8601String(),
           };
@@ -1137,7 +1311,7 @@ class SyncWorker {
           final items = await (database.select(
             database.invoiceItems,
           )..where((e) => e.invoiceId.equals(entityId))).get();
-          payload = _invoicePayload(inv, items);
+          payload = await _invoicePayload(inv, items);
         } else if (operation.payloadJson.isNotEmpty) {
           try {
             final raw = jsonDecode(operation.payloadJson);
@@ -1148,7 +1322,7 @@ class SyncWorker {
           final items = await (database.select(
             database.invoiceItems,
           )..where((e) => e.invoiceId.equals(entityId))).get();
-          payload = _invoicePayload(inv, items);
+          payload = await _invoicePayload(inv, items);
         }
         break;
 
@@ -1321,7 +1495,7 @@ class SyncWorker {
     return path;
   }
 
-  Map<String, Object?> _businessPayload(BusinessesData business) {
+  Future<Map<String, Object?>> _businessPayload(BusinessesData business) async {
     final lang = {'en', 'hi', 'te'}.contains(business.preferredLanguage)
         ? business.preferredLanguage
         : 'en';
@@ -1331,6 +1505,27 @@ class SyncWorker {
     final ownerName = business.ownerName.trim().isEmpty
         ? 'Owner'
         : business.ownerName.trim();
+    final logoImage = await _uploadBusinessAsset(
+      business,
+      business.logoImage,
+      'logo',
+    );
+    final paymentQrImage = await _uploadBusinessAsset(
+      business,
+      business.paymentQrImage,
+      'qr',
+    );
+    if (logoImage != business.logoImage ||
+        paymentQrImage != business.paymentQrImage) {
+      await (_database.update(
+        _database.businesses,
+      )..where((row) => row.id.equals(business.id))).write(
+        BusinessesCompanion(
+          logoImage: Value(logoImage),
+          paymentQrImage: Value(paymentQrImage),
+        ),
+      );
+    }
     return {
       'id': business.id,
       'name': name,
@@ -1340,8 +1535,8 @@ class SyncWorker {
       'email': business.email,
       'address': business.address,
       'upiId': business.upiId,
-      'logoImage': business.logoImage,
-      'paymentQrImage': business.paymentQrImage,
+      'logoImage': logoImage,
+      'paymentQrImage': paymentQrImage,
       'website': business.website,
       'gstin': business.gstin,
       'upiName': business.upiName,
@@ -1354,6 +1549,73 @@ class SyncWorker {
       'updatedAt': business.updatedAt.toUtc().toIso8601String(),
       'deletedAt': business.deletedAt?.toUtc().toIso8601String(),
     };
+  }
+
+  Future<String?> _uploadBusinessAsset(
+    BusinessesData business,
+    String? value,
+    String assetType,
+  ) async {
+    final trimmed = value?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    final user = _client.auth.currentUser;
+    if (user == null) {
+      throw StateError('Not signed in for business asset upload');
+    }
+    if (trimmed.startsWith('${user.id}/')) return trimmed;
+
+    final file = File(trimmed);
+    if (!await file.exists()) {
+      // Keep supporting older Base64-backed profile images.
+      try {
+        base64Decode(trimmed.contains(',') ? trimmed.split(',').last : trimmed);
+        return trimmed;
+      } catch (_) {
+        return null;
+      }
+    }
+    final extension = file.path.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
+    final path = '${user.id}/${business.id}/profile/$assetType.$extension';
+    await _client.storage
+        .from('paper-receipts')
+        .uploadBinary(
+          path,
+          await file.readAsBytes(),
+          fileOptions: FileOptions(
+            contentType: extension == 'png' ? 'image/png' : 'image/jpeg',
+            upsert: true,
+          ),
+        );
+    return path;
+  }
+
+  Future<String?> _restoreBusinessAsset(
+    String? storagePath,
+    String userId,
+    String businessId,
+    String assetType,
+  ) async {
+    final value = storagePath?.trim();
+    if (value == null || value.isEmpty) return null;
+    if (!value.startsWith('$userId/')) return value;
+
+    final appDirectory = await getApplicationDocumentsDirectory();
+    final assetsDirectory = Directory('${appDirectory.path}/business_assets');
+    await assetsDirectory.create(recursive: true);
+    final localFile = File(
+      '${assetsDirectory.path}/remote_${assetType}_$businessId.jpg',
+    );
+    if (await localFile.exists()) return localFile.path;
+    try {
+      final bytes = await _client.storage
+          .from('paper-receipts')
+          .download(value);
+      await localFile.writeAsBytes(bytes, flush: true);
+      return localFile.path;
+    } catch (_) {
+      // Keep the remote path so a later restore can retry the download.
+      return value;
+    }
   }
 
   Map<String, Object?> _customerPayload(
@@ -1372,44 +1634,113 @@ class SyncWorker {
     'expectedVersion': expectedVersion,
   };
 
-  Map<String, Object?> _invoicePayload(
+  Future<Map<String, Object?>> _invoicePayload(
     Invoice invoice,
     List<InvoiceItem> items,
-  ) => {
-    'invoice': {
-      'id': invoice.id,
-      'businessId': invoice.businessId,
-      'customerId': invoice.customerId,
-      'invoiceNumber': invoice.invoiceNumber,
-      'issuedAt': invoice.issuedAt.toUtc().toIso8601String(),
-      'dueAt': invoice.dueAt?.toUtc().toIso8601String(),
-      'subtotalPaise': invoice.subtotalPaise,
-      'discountPaise': invoice.discountPaise,
-      'interestPaise': invoice.interestPaise,
-      'paidPaise': invoice.paidPaise,
-      'notes': invoice.notes,
-      'paperReceiptImage': invoice.paperReceiptImage,
-      'createdAt': invoice.createdAt.toUtc().toIso8601String(),
-      'updatedAt': invoice.updatedAt.toUtc().toIso8601String(),
-      'deletedAt': invoice.deletedAt?.toUtc().toIso8601String(),
-    },
-    'items': items
-        .map(
-          (item) => {
-            'id': item.id,
-            'description': item.description.trim().isEmpty
-                ? 'Item'
-                : item.description.trim(),
-            'quantityMilliunits': item.quantityMilliunits <= 0
-                ? 1000
-                : item.quantityMilliunits,
-            'unitPricePaise': item.unitPricePaise,
-            'lineTotalPaise': item.lineTotalPaise,
-            'sortOrder': item.sortOrder,
-          },
-        )
-        .toList(),
-  };
+  ) async {
+    final receiptPath = await _uploadInvoiceReceiptImage(invoice);
+    return {
+      'invoice': {
+        'id': invoice.id,
+        'businessId': invoice.businessId,
+        'customerId': invoice.customerId,
+        'invoiceNumber': invoice.invoiceNumber,
+        'issuedAt': invoice.issuedAt.toUtc().toIso8601String(),
+        'dueAt': invoice.dueAt?.toUtc().toIso8601String(),
+        'subtotalPaise': invoice.subtotalPaise,
+        'discountPaise': invoice.discountPaise,
+        'interestPaise': invoice.interestPaise,
+        'paidPaise': invoice.paidPaise,
+        'notes': invoice.notes,
+        'paperReceiptImage': receiptPath,
+        'createdAt': invoice.createdAt.toUtc().toIso8601String(),
+        'updatedAt': invoice.updatedAt.toUtc().toIso8601String(),
+        'deletedAt': invoice.deletedAt?.toUtc().toIso8601String(),
+      },
+      'items': items
+          .map(
+            (item) => {
+              'id': item.id,
+              'description': item.description.trim().isEmpty
+                  ? 'Item'
+                  : item.description.trim(),
+              'quantityMilliunits': item.quantityMilliunits <= 0
+                  ? 1000
+                  : item.quantityMilliunits,
+              'unitPricePaise': item.unitPricePaise,
+              'lineTotalPaise': item.lineTotalPaise,
+              'sortOrder': item.sortOrder,
+            },
+          )
+          .toList(),
+    };
+  }
+
+  Future<String?> _uploadInvoiceReceiptImage(Invoice invoice) async {
+    final value = invoice.paperReceiptImage?.trim();
+    if (value == null || value.isEmpty) return null;
+
+    final user = _client.auth.currentUser;
+    if (user == null) throw StateError('Not signed in for receipt upload');
+
+    // Already a private cloud path from an earlier sync.
+    if (value.startsWith('${user.id}/')) return value;
+
+    final file = File(value);
+    Uint8List? bytes;
+    if (await file.exists()) {
+      bytes = await file.readAsBytes();
+    } else {
+      // Preserve compatibility with older backups that stored image bytes
+      // directly in the invoice field.
+      final encoded = value.contains(',') ? value.split(',').last : value;
+      try {
+        bytes = base64Decode(encoded);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final path = '${user.id}/${invoice.businessId}/invoices/${invoice.id}.jpg';
+    await _client.storage
+        .from('paper-receipts')
+        .uploadBinary(
+          path,
+          bytes,
+          fileOptions: const FileOptions(
+            contentType: 'image/jpeg',
+            upsert: true,
+          ),
+        );
+    return path;
+  }
+
+  Future<String?> _restoreInvoiceReceiptImage(
+    String? storagePath,
+    String invoiceId,
+  ) async {
+    final value = storagePath?.trim();
+    if (value == null || value.isEmpty) return null;
+    final user = _client.auth.currentUser;
+    if (user == null || !value.startsWith('${user.id}/')) return value;
+
+    final appDirectory = await getApplicationDocumentsDirectory();
+    final receiptsDirectory = Directory('${appDirectory.path}/receipts');
+    await receiptsDirectory.create(recursive: true);
+    final localFile = File('${receiptsDirectory.path}/receipt_$invoiceId.jpg');
+    if (await localFile.exists()) return localFile.path;
+    try {
+      final bytes = await _client.storage
+          .from('paper-receipts')
+          .download(value);
+      await localFile.writeAsBytes(bytes, flush: true);
+      return localFile.path;
+    } catch (_) {
+      // Keep the remote path in the row so a later restore can retry the
+      // download when connectivity/storage is available again.
+      return value;
+    }
+  }
 
   Map<String, Object?> _paymentPayload(Payment payment) => {
     'id': payment.id,
@@ -1456,7 +1787,11 @@ class SyncWorker {
         ),
       );
 
-  Future<void> _markFailed(String id, String reason) async {
+  Future<void> _markFailed(
+    String id,
+    String reason, {
+    required bool permanent,
+  }) async {
     final existing = await (_database.select(
       _database.syncOperations,
     )..where((op) => op.id.equals(id))).getSingleOrNull();
@@ -1465,7 +1800,9 @@ class SyncWorker {
       _database.syncOperations,
     )..where((op) => op.id.equals(id))).write(
       SyncOperationsCompanion(
-        status: Value('failed: ${_cleanReason(reason)}'),
+        status: Value(
+          '${permanent ? 'failed_permanent' : 'failed'}: ${_cleanReason(reason)}',
+        ),
         attemptCount: Value(nextCount),
         lastAttemptAt: Value(DateTime.now().toUtc()),
       ),

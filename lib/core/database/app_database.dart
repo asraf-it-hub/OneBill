@@ -364,6 +364,7 @@ class AppDatabase extends _$AppDatabase {
   /// Deletes all local records associated with [accountId], preserving any other accounts.
   Future<void> deleteAccountData(String accountId) async {
     final localReceiptPaths = <String>{};
+    var accountBusinessIds = <String>[];
     await customStatement('PRAGMA foreign_keys = OFF;');
     try {
       await transaction(() async {
@@ -371,6 +372,7 @@ class AppDatabase extends _$AppDatabase {
           businesses,
         )..where((b) => b.accountId.equals(accountId))).get();
         final businessIds = businessRows.map((b) => b.id).toList();
+        accountBusinessIds = businessIds;
 
         if (businessIds.isNotEmpty) {
           final invoiceRows = await (select(
@@ -389,6 +391,14 @@ class AppDatabase extends _$AppDatabase {
           localReceiptPaths.addAll(
             paperReceiptRows
                 .map((receipt) => receipt.imagePath)
+                .where((path) => path.trim().isNotEmpty),
+          );
+          localReceiptPaths.addAll(
+            businessRows
+                .expand(
+                  (business) => [business.logoImage, business.paymentQrImage],
+                )
+                .whereType<String>()
                 .where((path) => path.trim().isNotEmpty),
           );
           if (invoiceIds.isNotEmpty) {
@@ -441,29 +451,59 @@ class AppDatabase extends _$AppDatabase {
       await customStatement('PRAGMA foreign_keys = ON;');
     }
 
-    // Database deletion must not leave private receipt images behind on the
-    // device. Only remove files inside OneBill's receipts directory; paths
-    // from imported/base64 data or unrelated directories are left untouched.
+    // Database deletion must not leave private app assets behind on the
+    // device. Only remove files inside OneBill-managed asset directories;
+    // paths from imported data or unrelated directories are left untouched.
     try {
       final appDirectory = await getApplicationDocumentsDirectory();
-      final receiptsDirectory = Directory(
-        '${appDirectory.path}${Platform.pathSeparator}receipts',
-      );
-      final root = receiptsDirectory.absolute.path
-          .toLowerCase()
-          .replaceAll('/', Platform.pathSeparator)
-          .replaceAll('\\', Platform.pathSeparator);
-      final rootPrefix = root.endsWith(Platform.pathSeparator)
-          ? root
-          : '$root${Platform.pathSeparator}';
+      final managedRoots =
+          [
+            Directory('${appDirectory.path}${Platform.pathSeparator}receipts'),
+            Directory(
+              '${appDirectory.path}${Platform.pathSeparator}business_assets',
+            ),
+          ].map((directory) {
+            final root = directory.absolute.path
+                .toLowerCase()
+                .replaceAll('/', Platform.pathSeparator)
+                .replaceAll('\\', Platform.pathSeparator);
+            return root.endsWith(Platform.pathSeparator)
+                ? root
+                : '$root${Platform.pathSeparator}';
+          }).toList();
       for (final path in localReceiptPaths) {
         final file = File(path).absolute;
         final normalized = file.path
             .toLowerCase()
             .replaceAll('/', Platform.pathSeparator)
             .replaceAll('\\', Platform.pathSeparator);
-        if (!normalized.startsWith(rootPrefix)) continue;
+        if (!managedRoots.any((root) => normalized.startsWith(root))) continue;
         if (await file.exists()) await file.delete();
+      }
+
+      // New exports are stored per business under the app temporary folder.
+      // Delete only directories for businesses owned by this account.
+      final temporaryDirectory = await getTemporaryDirectory();
+      final exportRoot = Directory(
+        '${temporaryDirectory.path}${Platform.pathSeparator}onebill_backups',
+      );
+      final exportRootPath = exportRoot.absolute.path
+          .toLowerCase()
+          .replaceAll('/', Platform.pathSeparator)
+          .replaceAll('\\', Platform.pathSeparator);
+      final exportPrefix = exportRootPath.endsWith(Platform.pathSeparator)
+          ? exportRootPath
+          : '$exportRootPath${Platform.pathSeparator}';
+      for (final businessId in accountBusinessIds) {
+        final directory = Directory(
+          '${exportRoot.path}${Platform.pathSeparator}$businessId',
+        );
+        final normalized = directory.absolute.path
+            .toLowerCase()
+            .replaceAll('/', Platform.pathSeparator)
+            .replaceAll('\\', Platform.pathSeparator);
+        if (!normalized.startsWith(exportPrefix)) continue;
+        if (await directory.exists()) await directory.delete(recursive: true);
       }
     } catch (_) {
       // Account deletion remains complete in the database even if a stale

@@ -66,8 +66,7 @@ final notificationServiceProvider = Provider<NotificationService>(
   ),
 );
 
-final unreadNotificationCountProvider =
-    StreamProvider.family<int, String?>(
+final unreadNotificationCountProvider = StreamProvider.family<int, String?>(
   (ref, businessId) => ref
       .watch(notificationRepositoryProvider)
       .watchUnreadCount(businessId: businessId),
@@ -75,10 +74,10 @@ final unreadNotificationCountProvider =
 
 final notificationListProvider =
     StreamProvider.family<List<AppNotification>, String?>(
-  (ref, businessId) => ref
-      .watch(notificationRepositoryProvider)
-      .watchNotifications(businessId: businessId),
-);
+      (ref, businessId) => ref
+          .watch(notificationRepositoryProvider)
+          .watchNotifications(businessId: businessId),
+    );
 
 final notificationPreferencesProvider = StreamProvider<Map<String, bool>>(
   (ref) => ref.watch(notificationRepositoryProvider).watchPreferences(),
@@ -89,7 +88,10 @@ final notificationSettingsProvider = StreamProvider<NotificationSetting?>(
 );
 
 final syncWorkerProvider = Provider<SyncWorker>((ref) {
-  final worker = SyncWorker(ref.watch(databaseProvider), Supabase.instance.client);
+  final worker = SyncWorker(
+    ref.watch(databaseProvider),
+    Supabase.instance.client,
+  );
   worker.listenToPendingOperations();
   ref.onDispose(worker.dispose);
   return worker;
@@ -174,29 +176,28 @@ final paperReceiptRepositoryProvider = Provider<PaperReceiptRepository>(
   (ref) => PaperReceiptRepository(ref.watch(databaseProvider)),
 );
 
-final customerPaperReceiptsProvider = StreamProvider.family<
-  List<PaperReceipt>,
-  ({String businessId, String customerId})
->(
-  (ref, ids) => ref
-      .watch(paperReceiptRepositoryProvider)
-      .watchReceiptsForCustomer(
-        businessId: ids.businessId,
-        customerId: ids.customerId,
-      ),
-);
+final customerPaperReceiptsProvider =
+    StreamProvider.family<
+      List<PaperReceipt>,
+      ({String businessId, String customerId})
+    >(
+      (ref, ids) => ref
+          .watch(paperReceiptRepositoryProvider)
+          .watchReceiptsForCustomer(
+            businessId: ids.businessId,
+            customerId: ids.customerId,
+          ),
+    );
 
-final customerPaperReceiptCountProvider = StreamProvider.family<
-  int,
-  ({String businessId, String customerId})
->(
-  (ref, ids) => ref
-      .watch(paperReceiptRepositoryProvider)
-      .watchReceiptCountForCustomer(
-        businessId: ids.businessId,
-        customerId: ids.customerId,
-      ),
-);
+final customerPaperReceiptCountProvider =
+    StreamProvider.family<int, ({String businessId, String customerId})>(
+      (ref, ids) => ref
+          .watch(paperReceiptRepositoryProvider)
+          .watchReceiptCountForCustomer(
+            businessId: ids.businessId,
+            customerId: ids.customerId,
+          ),
+    );
 
 final businessBillingSummaryProvider =
     StreamProvider.family<BillingSummary, String>(
@@ -219,6 +220,12 @@ final syncQueueStatusProvider = StreamProvider.family<SyncQueueStatus, String>(
               failed: operations
                   .where((operation) => operation.status.startsWith('failed'))
                   .length,
+              permanent: operations
+                  .where(
+                    (operation) =>
+                        operation.status.startsWith('failed_permanent:'),
+                  )
+                  .length,
             ),
           ),
 );
@@ -234,9 +241,14 @@ final syncOperationsProvider =
     );
 
 class SyncQueueStatus {
-  const SyncQueueStatus({required this.pending, required this.failed});
+  const SyncQueueStatus({
+    required this.pending,
+    required this.failed,
+    required this.permanent,
+  });
   final int pending;
   final int failed;
+  final int permanent;
 }
 
 final invoicePaymentsProvider =

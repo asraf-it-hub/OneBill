@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:flutter/material.dart';
@@ -44,6 +46,7 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
   String _initialSnapshot = '';
   final Map<String, String?> _initialFields = <String, String?>{};
   String? _qrResolutionWarning;
+  final Map<String, Future<Uint8List>> _remoteImageDownloads = {};
 
   @override
   void initState() {
@@ -124,6 +127,10 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
 
         _isLoading = false;
       });
+      // Restore profile images lazily as a safety net when this screen opens
+      // before the account-wide cloud restore has finished.
+      unawaited(_restoreRemoteAsset(business.logoImage, isLogo: true));
+      unawaited(_restoreRemoteAsset(business.paymentQrImage, isLogo: false));
     } else if (mounted) {
       if (authEmail != null) {
         _emailController.text = authEmail;
@@ -135,6 +142,45 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
       setState(() => _isLoading = false);
       _captureInitialFields();
       _initialSnapshot = _profileSnapshot();
+    }
+  }
+
+  Future<void> _restoreRemoteAsset(
+    String? value, {
+    required bool isLogo,
+  }) async {
+    final path = value?.trim();
+    final user = Supabase.instance.client.auth.currentUser;
+    if (path == null ||
+        path.isEmpty ||
+        user == null ||
+        !path.startsWith('${user.id}/')) {
+      return;
+    }
+    try {
+      final appDirectory = await getApplicationDocumentsDirectory();
+      final assetsDirectory = Directory('${appDirectory.path}/business_assets');
+      await assetsDirectory.create(recursive: true);
+      final assetName = isLogo ? 'remote_logo' : 'remote_qr';
+      final localFile = File(
+        '${assetsDirectory.path}/${assetName}_${widget.businessId}.jpg',
+      );
+      if (!await localFile.exists()) {
+        final bytes = await Supabase.instance.client.storage
+            .from('paper-receipts')
+            .download(path);
+        await localFile.writeAsBytes(bytes, flush: true);
+      }
+      if (!mounted) return;
+      setState(() {
+        if (isLogo) {
+          _logoImagePath = localFile.path;
+        } else {
+          _paymentQrImagePath = localFile.path;
+        }
+      });
+    } catch (_) {
+      // The sync worker will retry this on the next account restore.
     }
   }
 
@@ -275,6 +321,34 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
       );
     }
     final trimmed = pathOrBase64.trim();
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user != null && trimmed.startsWith('${user.id}/')) {
+      final download = _remoteImageDownloads.putIfAbsent(
+        trimmed,
+        () => Supabase.instance.client.storage
+            .from('paper-receipts')
+            .download(trimmed),
+      );
+      return FutureBuilder<Uint8List>(
+        future: download,
+        builder: (context, snapshot) {
+          if (snapshot.hasData) {
+            return ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.memory(snapshot.data!, fit: BoxFit.contain),
+            );
+          }
+          if (snapshot.hasError) {
+            return Icon(
+              fallbackIcon,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+              size: iconSize,
+            );
+          }
+          return const Center(child: CircularProgressIndicator());
+        },
+      );
+    }
     if (trimmed.startsWith('data:image/') || trimmed.length > 500) {
       try {
         final base64Data = trimmed.contains(',')
@@ -433,15 +507,17 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(tr(context, 'Business Profile')),
-        actions: [
-          TextButton(
-            onPressed: _isSaving || !_hasChanges ? null : _saveProfile,
-            child: Text(
-              _isSaving ? tr(context, 'Saving...') : tr(context, 'Save'),
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-          ),
-        ],
+        actions: _hasChanges
+            ? [
+                TextButton(
+                  onPressed: _isSaving ? null : _saveProfile,
+                  child: Text(
+                    _isSaving ? tr(context, 'Saving...') : tr(context, 'Save'),
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ]
+            : const [],
       ),
       body: SafeArea(
         top: false,
@@ -1000,7 +1076,7 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
           Text(
             tr(
               context,
-              'Move this business and its records to the recycle bin. You can restore it later from the recycle bin.',
+              'Permanently delete this business and remove all invoices, customers, inventory, expenses, and cloud sync records. This action is irreversible.',
             ),
             style: const TextStyle(
               fontSize: 12.5,
@@ -1025,7 +1101,7 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
               ),
               icon: const Icon(Icons.delete_sweep_outlined, size: 20),
               label: Text(
-                tr(context, 'Move to recycle bin'),
+                tr(context, 'Delete Business (Local & Cloud)'),
                 style: const TextStyle(
                   fontWeight: FontWeight.bold,
                   fontSize: 14,
@@ -1053,8 +1129,7 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
       try {
         await ref
             .read(businessRepositoryProvider)
-            .deleteBusiness(businessId: widget.businessId);
-        ref.read(syncWorkerProvider).syncBusiness(widget.businessId);
+            .deleteBusinessPermanently(businessId: widget.businessId);
 
         ref.invalidate(sessionProvider);
         ref.invalidate(businessesProvider);
@@ -1063,7 +1138,7 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                '${tr(context, "Business moved to recycle bin:")} $businessName',
+                '${tr(context, "Business deleted:")} $businessName',
               ),
               backgroundColor: Colors.red,
             ),

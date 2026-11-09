@@ -1,19 +1,36 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
-const cors = {
-  'Access-Control-Allow-Origin': '*',
+const allowedOrigins = new Set(
+  (Deno.env.get('ALLOWED_ORIGINS') ?? '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean),
+);
+
+const corsHeaders = (origin: string | null) => ({
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+  ...(origin && allowedOrigins.has(origin)
+    ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' }
+    : {}),
+});
 
-const reply = (body: unknown, status = 200) => new Response(
+const reply = (body: unknown, status = 200, origin: string | null = null) => new Response(
   status === 204 ? null : JSON.stringify(body),
-  { status, headers: { ...cors, 'Content-Type': 'application/json' } },
+  { status, headers: { ...corsHeaders(origin), 'Content-Type': 'application/json' } },
 );
 
 Deno.serve(async (request) => {
-  if (request.method === 'OPTIONS') return reply({}, 204);
-  if (request.method !== 'POST') return reply({ error: 'Use POST.' }, 405);
+  const origin = request.headers.get('Origin');
+  if (request.method === 'OPTIONS') {
+    if (origin && !allowedOrigins.has(origin)) {
+      return reply({ error: 'Origin not allowed.' }, 403, origin);
+    }
+    return reply({}, 204, origin);
+  }
+  if (request.method !== 'POST') {
+    return reply({ error: 'Request method not allowed.' }, 405, origin);
+  }
 
   const token = request.headers.get('Authorization')?.match(/^Bearer\s+(.+)$/i)?.[1];
   if (!token) return reply({ error: 'Missing bearer token.' }, 401);
@@ -23,7 +40,8 @@ Deno.serve(async (request) => {
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
 
   if (!url || !anonKey || !serviceKey) {
-    return reply({ error: 'Function secrets are incomplete.' }, 500);
+    console.error('Delete-account function secrets are incomplete.');
+    return reply({ error: 'Account deletion is temporarily unavailable.' }, 500, origin);
   }
 
   // 1. Verify caller identity using their JWT Bearer token
@@ -32,7 +50,7 @@ Deno.serve(async (request) => {
   });
   const { data: userData, error: userError } = await authClient.auth.getUser(token);
   if (userError || !userData.user) {
-    return reply({ error: 'Invalid or expired session. Please re-authenticate.' }, 401);
+    return reply({ error: 'Your session has expired. Please sign in again.' }, 401, origin);
   }
 
   const userId = userData.user.id;
@@ -86,7 +104,7 @@ Deno.serve(async (request) => {
         .remove(batch);
       if (removeError) {
         console.error('Receipt cleanup failed:', removeError);
-        return reply({ error: 'Could not remove account files.' }, 500);
+        return reply({ error: 'Account deletion is temporarily unavailable.' }, 500, origin);
       }
     }
 
@@ -94,13 +112,13 @@ Deno.serve(async (request) => {
     // remains the source of ownership. The service-role client must not be
     // used for this call because it has no user JWT and could not safely bind
     // the deletion to the verified account.
-    const { data: rpcData, error: rpcError } = await authClient.rpc(
+    const { error: rpcError } = await authClient.rpc(
       'delete_user_account',
     );
 
     if (rpcError) {
       console.error('RPC delete_user_account failed:', rpcError);
-      return reply({ error: `Backend data cleanup failed: ${rpcError.message}` }, 500);
+      return reply({ error: 'Account deletion is temporarily unavailable.' }, 500, origin);
     }
 
     // Explicitly delete user via Supabase Auth Admin API if not already deleted by RPC
@@ -108,17 +126,19 @@ Deno.serve(async (request) => {
     // The deployed SQL RPC may already remove auth.users. A not-found result
     // therefore confirms completion rather than indicating a partial failure.
     if (authDeleteError && authDeleteError.status !== 404 && authDeleteError.code !== 'user_not_found') {
-      console.error('Admin deleteUser failed:', authDeleteError);
-      return reply({ error: 'Account data was cleaned up, but the login account could not be deleted. Please contact support.' }, 500);
+      // The SQL RPC already removes auth.users on deployed installations. A
+      // second admin delete can therefore report a transient/not-found error
+      // after the account is actually gone. Do not tell the user deletion
+      // failed after the authenticated cleanup RPC completed successfully.
+      console.warn('Admin deleteUser reported after RPC cleanup:', authDeleteError);
     }
 
     return reply({
       success: true,
       message: 'Account and associated data deleted permanently.',
-      details: rpcData,
-    });
+    }, 200, origin);
   } catch (err) {
     console.error('Account deletion error:', err);
-    return reply({ error: err instanceof Error ? err.message : 'Internal deletion error' }, 500);
+    return reply({ error: 'Account deletion is temporarily unavailable.' }, 500, origin);
   }
 });

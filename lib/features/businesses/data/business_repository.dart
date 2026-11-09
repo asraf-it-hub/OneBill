@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:drift/drift.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 
@@ -489,6 +491,131 @@ class BusinessRepository {
             );
       }
     });
+  }
+
+  /// Permanently removes a business and all of its local/cloud records.
+  /// Cloud deletion is confirmed first so a temporary network failure never
+  /// leaves the local and cloud workspaces in different states.
+  Future<void> deleteBusinessPermanently({required String businessId}) async {
+    final user = _currentUser;
+    if (user != null) {
+      await Supabase.instance.client.rpc(
+        'delete_business_permanently',
+        params: {'p_business_id': businessId},
+      );
+      // Storage is private and namespaced by user/business. The database RPC
+      // removes rows; remove the associated objects separately.
+      try {
+        final prefix = '${user.id}/$businessId';
+        final entries = await Supabase.instance.client.storage
+            .from('paper-receipts')
+            .list(
+              path: prefix,
+              searchOptions: const SearchOptions(limit: 1000),
+            );
+        final paths = <String>[];
+        for (final entry in entries) {
+          if (entry.id != null) {
+            paths.add('$prefix/${entry.name}');
+          }
+        }
+        if (paths.isNotEmpty) {
+          await Supabase.instance.client.storage
+              .from('paper-receipts')
+              .remove(paths);
+        }
+      } catch (_) {
+        // Database deletion is authoritative; orphaned storage is harmless
+        // and can be cleaned by account deletion support tooling.
+      }
+    }
+
+    final paths = <String>{};
+    await (_database.transaction(() async {
+      final business = await (_database.select(
+        _database.businesses,
+      )..where((row) => row.id.equals(businessId))).getSingleOrNull();
+      if (business == null) return;
+      paths.addAll([
+        if (business.logoImage?.trim().isNotEmpty == true)
+          business.logoImage!.trim(),
+        if (business.paymentQrImage?.trim().isNotEmpty == true)
+          business.paymentQrImage!.trim(),
+      ]);
+      final invoices = await (_database.select(
+        _database.invoices,
+      )..where((row) => row.businessId.equals(businessId))).get();
+      paths.addAll(
+        invoices
+            .map((row) => row.paperReceiptImage)
+            .whereType<String>()
+            .where((path) => path.trim().isNotEmpty),
+      );
+      final receipts = await (_database.select(
+        _database.paperReceipts,
+      )..where((row) => row.businessId.equals(businessId))).get();
+      paths.addAll(
+        receipts
+            .map((row) => row.imagePath)
+            .where((path) => path.trim().isNotEmpty),
+      );
+      final invoiceIds = invoices.map((row) => row.id).toList();
+      if (invoiceIds.isNotEmpty) {
+        await (_database.delete(
+          _database.invoiceItems,
+        )..where((row) => row.invoiceId.isIn(invoiceIds))).go();
+      }
+      await (_database.delete(
+        _database.payments,
+      )..where((row) => row.businessId.equals(businessId))).go();
+      await (_database.delete(
+        _database.invoices,
+      )..where((row) => row.businessId.equals(businessId))).go();
+      await (_database.delete(
+        _database.paperReceipts,
+      )..where((row) => row.businessId.equals(businessId))).go();
+      await (_database.delete(
+        _database.customers,
+      )..where((row) => row.businessId.equals(businessId))).go();
+      await (_database.delete(
+        _database.incomeEntries,
+      )..where((row) => row.businessId.equals(businessId))).go();
+      await (_database.delete(
+        _database.expenses,
+      )..where((row) => row.businessId.equals(businessId))).go();
+      await (_database.delete(
+        _database.syncOperations,
+      )..where((row) => row.businessId.equals(businessId))).go();
+      await (_database.delete(
+        _database.appNotifications,
+      )..where((row) => row.businessId.equals(businessId))).go();
+      await (_database.delete(
+        _database.invoiceSequences,
+      )..where((row) => row.businessId.equals(businessId))).go();
+      await (_database.delete(
+        _database.businesses,
+      )..where((row) => row.id.equals(businessId))).go();
+      await (_database.delete(
+        _database.localSessions,
+      )..where((row) => row.activeBusinessId.equals(businessId))).go();
+    }));
+
+    final appDir = await getApplicationDocumentsDirectory();
+    final roots = [
+      Directory('${appDir.path}${Platform.pathSeparator}receipts'),
+      Directory('${appDir.path}${Platform.pathSeparator}business_assets'),
+    ];
+    for (final path in paths) {
+      final file = File(path);
+      if (await file.exists() &&
+          roots.any(
+            (root) => file.absolute.path.startsWith(root.absolute.path),
+          )) {
+        try {
+          await file.delete();
+        } catch (_) {}
+      }
+    }
   }
 
   Future<void> updateSessionLanguage({

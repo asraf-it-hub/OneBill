@@ -9,6 +9,62 @@ class InvoiceRepository {
   InvoiceRepository(this._database);
   final AppDatabase _database;
   static const _uuid = Uuid();
+  static const _maxAmountPaise = 1000000000000;
+  static const _maxQuantityMilliunits = 1000000000;
+  static const _maxInvoiceItems = 100;
+  static const _maxDescriptionLength = 500;
+  static const _maxNotesLength = 5000;
+
+  void _validateLineItems(List<InvoiceLineInput> items) {
+    if (items.isEmpty) throw ArgumentError('Add at least one invoice item.');
+    if (items.length > _maxInvoiceItems) {
+      throw ArgumentError(
+        'An invoice cannot contain more than $_maxInvoiceItems items.',
+      );
+    }
+    for (final item in items) {
+      if (item.description.trim().length > _maxDescriptionLength) {
+        throw ArgumentError('Invoice item descriptions are too long.');
+      }
+      if (item.quantityMilliunits <= 0 ||
+          item.quantityMilliunits > _maxQuantityMilliunits) {
+        throw ArgumentError(
+          'Invoice item quantity is outside the allowed range.',
+        );
+      }
+      if (item.unitPricePaise < 0 ||
+          item.unitPricePaise > _maxAmountPaise ||
+          item.lineTotalPaise < 0 ||
+          item.lineTotalPaise > _maxAmountPaise) {
+        throw ArgumentError(
+          'Invoice item amount is outside the allowed range.',
+        );
+      }
+    }
+  }
+
+  int _sumLineItems(List<InvoiceLineInput> items) {
+    var subtotal = 0;
+    for (final item in items) {
+      if (subtotal > _maxAmountPaise - item.lineTotalPaise) {
+        throw ArgumentError('Invoice total is too large.');
+      }
+      subtotal += item.lineTotalPaise;
+    }
+    return subtotal;
+  }
+
+  void _validateMoney(int value, String field, {bool allowZero = true}) {
+    if ((!allowZero && value <= 0) || value < 0 || value > _maxAmountPaise) {
+      throw ArgumentError('$field is outside the allowed range.');
+    }
+  }
+
+  void _validateNotes(String? notes) {
+    if (notes != null && notes.trim().length > _maxNotesLength) {
+      throw ArgumentError('Invoice notes are too long.');
+    }
+  }
 
   int total(Invoice invoice) =>
       invoice.subtotalPaise - invoice.discountPaise + invoice.interestPaise;
@@ -88,7 +144,9 @@ class InvoiceRepository {
 
   Stream<List<Payment>> watchAllPayments(String businessId) =>
       (_database.select(_database.payments)
-            ..where((p) => p.businessId.equals(businessId) & p.deletedAt.isNull())
+            ..where(
+              (p) => p.businessId.equals(businessId) & p.deletedAt.isNull(),
+            )
             ..orderBy([(p) => OrderingTerm.desc(p.receivedAt)]))
           .watch();
 
@@ -108,11 +166,13 @@ class InvoiceRepository {
     String? notes,
     String? paperReceiptImage,
   }) async {
-    if (items.isEmpty) {
-      throw ArgumentError('Add at least one invoice item.');
-    }
-    if (discountPaise < 0 || interestPaise < 0) {
-      throw ArgumentError('Discount and extra charge cannot be negative.');
+    _validateLineItems(items);
+    _validateMoney(discountPaise, 'Discount');
+    _validateMoney(interestPaise, 'Extra charge');
+    _validateNotes(notes);
+    if (paperReceiptImage != null &&
+        paperReceiptImage.length > _maxNotesLength) {
+      throw ArgumentError('Receipt image reference is too long.');
     }
     final now = DateTime.now().toUtc();
     final customer =
@@ -126,10 +186,7 @@ class InvoiceRepository {
     if (customer == null) {
       throw StateError('Customer not found in the active business.');
     }
-    final subtotal = items.fold<int>(
-      0,
-      (sum, item) => sum + item.lineTotalPaise,
-    );
+    final subtotal = _sumLineItems(items);
     if (discountPaise > subtotal + interestPaise) {
       throw ArgumentError('Discount cannot make an invoice total negative.');
     }
@@ -177,8 +234,12 @@ class InvoiceRepository {
             );
         itemPayloads.add({
           'id': itemId,
-          'description': item.description.trim().isEmpty ? 'Item' : item.description.trim(),
-          'quantityMilliunits': item.quantityMilliunits <= 0 ? 1000 : item.quantityMilliunits,
+          'description': item.description.trim().isEmpty
+              ? 'Item'
+              : item.description.trim(),
+          'quantityMilliunits': item.quantityMilliunits <= 0
+              ? 1000
+              : item.quantityMilliunits,
           'unitPricePaise': item.unitPricePaise,
           'lineTotalPaise': item.lineTotalPaise,
           'sortOrder': index,
@@ -218,6 +279,33 @@ class InvoiceRepository {
     return invoiceId;
   }
 
+  Future<Invoice> _reconcileInvoicePaid(Invoice invoice, DateTime now) async {
+    final payments =
+        await (_database.select(_database.payments)..where(
+              (p) =>
+                  p.invoiceId.equals(invoice.id) &
+                  p.businessId.equals(invoice.businessId) &
+                  p.deletedAt.isNull(),
+            ))
+            .get();
+    final paid = payments.fold<int>(0, (sum, payment) {
+      if (payment.amountPaise < 0 ||
+          sum > _maxAmountPaise - payment.amountPaise) {
+        throw StateError('Payment totals are invalid for this invoice.');
+      }
+      return sum + payment.amountPaise;
+    });
+    if (paid != invoice.paidPaise) {
+      await (_database.update(
+        _database.invoices,
+      )..where((i) => i.id.equals(invoice.id))).write(
+        InvoicesCompanion(paidPaise: Value(paid), updatedAt: Value(now)),
+      );
+      return invoice.copyWith(paidPaise: paid, updatedAt: now);
+    }
+    return invoice;
+  }
+
   Future<void> recordPayment({
     required String businessId,
     required String invoiceId,
@@ -225,12 +313,12 @@ class InvoiceRepository {
     required String method,
     String? note,
   }) async {
-    if (amountPaise <= 0) {
-      throw ArgumentError.value(
-        amountPaise,
-        'amountPaise',
-        'Payment amount must be positive.',
-      );
+    _validateMoney(amountPaise, 'Payment amount', allowZero: false);
+    if (method.trim().isEmpty || method.trim().length > 100) {
+      throw ArgumentError('Payment method is invalid.');
+    }
+    if (note != null && note.trim().length > _maxNotesLength) {
+      throw ArgumentError('Payment note is too long.');
     }
     final now = DateTime.now().toUtc();
     await _database.transaction(() async {
@@ -245,7 +333,8 @@ class InvoiceRepository {
       if (invoice == null) {
         throw StateError('Invoice not found in the active business.');
       }
-      final remaining = balance(invoice);
+      final reconciledInvoice = await _reconcileInvoicePaid(invoice, now);
+      final remaining = balance(reconciledInvoice);
       if (amountPaise > remaining) {
         throw ArgumentError('Payment cannot exceed the outstanding balance.');
       }
@@ -268,7 +357,7 @@ class InvoiceRepository {
         _database.invoices,
       )..where((i) => i.id.equals(invoiceId))).write(
         InvoicesCompanion(
-          paidPaise: Value(invoice.paidPaise + amountPaise),
+          paidPaise: Value(reconciledInvoice.paidPaise + amountPaise),
           updatedAt: Value(now),
         ),
       );
@@ -315,17 +404,11 @@ class InvoiceRepository {
                     i.businessId.equals(businessId),
               ))
               .getSingle();
+      await _reconcileInvoicePaid(invoice, now);
       await (_database.update(_database.payments)
             ..where((p) => p.id.equals(paymentId)))
           .write(PaymentsCompanion(deletedAt: Value(now)));
-      await (_database.update(
-        _database.invoices,
-      )..where((i) => i.id.equals(invoice.id))).write(
-        InvoicesCompanion(
-          paidPaise: Value(invoice.paidPaise - payment.amountPaise),
-          updatedAt: Value(now),
-        ),
-      );
+      await _reconcileInvoicePaid(invoice, now);
       await _database
           .into(_database.syncOperations)
           .insert(
@@ -356,7 +439,10 @@ class InvoiceRepository {
               entityType: 'invoice',
               entityId: invoice.id,
               operationType: 'InvoiceUpdated',
-              payloadJson: jsonEncode({'id': invoice.id, 'businessId': businessId}),
+              payloadJson: jsonEncode({
+                'id': invoice.id,
+                'businessId': businessId,
+              }),
               createdAt: now,
             ),
           );
@@ -369,13 +455,14 @@ class InvoiceRepository {
   }) async {
     final now = DateTime.now().toUtc();
     await _database.transaction(() async {
-      final invoice = await (_database.select(_database.invoices)..where(
-            (entry) =>
-                entry.id.equals(invoiceId) &
-                entry.businessId.equals(businessId) &
-                entry.deletedAt.isNotNull(),
-          ))
-          .getSingleOrNull();
+      final invoice =
+          await (_database.select(_database.invoices)..where(
+                (entry) =>
+                    entry.id.equals(invoiceId) &
+                    entry.businessId.equals(businessId) &
+                    entry.deletedAt.isNotNull(),
+              ))
+              .getSingleOrNull();
       if (invoice == null) {
         throw StateError('Deleted invoice not found in the active business.');
       }
@@ -384,17 +471,19 @@ class InvoiceRepository {
       )..where((entry) => entry.id.equals(invoiceId))).write(
         InvoicesCompanion(deletedAt: const Value(null), updatedAt: Value(now)),
       );
-      await _database.into(_database.syncOperations).insert(
-        SyncOperationsCompanion.insert(
-          id: _uuid.v4(),
-          businessId: Value(businessId),
-          entityType: 'invoice',
-          entityId: invoiceId,
-          operationType: 'InvoiceUpdated',
-          payloadJson: jsonEncode({'invoiceId': invoiceId}),
-          createdAt: now,
-        ),
-      );
+      await _database
+          .into(_database.syncOperations)
+          .insert(
+            SyncOperationsCompanion.insert(
+              id: _uuid.v4(),
+              businessId: Value(businessId),
+              entityType: 'invoice',
+              entityId: invoiceId,
+              operationType: 'InvoiceUpdated',
+              payloadJson: jsonEncode({'invoiceId': invoiceId}),
+              createdAt: now,
+            ),
+          );
     });
   }
 
@@ -449,9 +538,15 @@ class InvoiceRepository {
     List<InvoiceLineInput>? items,
     Value<String?> paperReceiptImage = const Value.absent(),
   }) async {
-    if (discountPaise < 0 || interestPaise < 0) {
-      throw ArgumentError('Discount and extra charge cannot be negative.');
+    _validateMoney(discountPaise, 'Discount');
+    _validateMoney(interestPaise, 'Extra charge');
+    _validateNotes(notes);
+    if (paperReceiptImage.present &&
+        paperReceiptImage.value != null &&
+        paperReceiptImage.value!.length > _maxNotesLength) {
+      throw ArgumentError('Receipt image reference is too long.');
     }
+    if (items != null) _validateLineItems(items);
     final now = DateTime.now().toUtc();
     await _database.transaction(() async {
       final invoice =
@@ -463,9 +558,9 @@ class InvoiceRepository {
       if (invoice.paidPaise > 0) {
         throw StateError('Paid invoices cannot be edited.');
       }
-      final subtotal =
-          items?.fold<int>(0, (sum, item) => sum + item.lineTotalPaise) ??
-          invoice.subtotalPaise;
+      final subtotal = items == null
+          ? invoice.subtotalPaise
+          : _sumLineItems(items);
       if (discountPaise > subtotal + interestPaise) {
         throw ArgumentError('Discount cannot make the invoice negative.');
       }
@@ -520,15 +615,15 @@ class InvoiceRepository {
   }
 
   Future<String> _getNextInvoiceNumber(String businessId) async {
-    final existing = await (_database.select(_database.invoiceSequences)
-          ..where((tbl) => tbl.businessId.equals(businessId)))
-        .getSingleOrNull();
+    final existing = await (_database.select(
+      _database.invoiceSequences,
+    )..where((tbl) => tbl.businessId.equals(businessId))).getSingleOrNull();
 
     int nextSeq;
     if (existing == null) {
-      final allInvoices = await (_database.select(_database.invoices)
-            ..where((tbl) => tbl.businessId.equals(businessId)))
-          .get();
+      final allInvoices = await (_database.select(
+        _database.invoices,
+      )..where((tbl) => tbl.businessId.equals(businessId))).get();
       int maxSeq = 0;
       final regExp = RegExp(r'^OB-(\d+)$');
       for (final inv in allInvoices) {
@@ -541,7 +636,9 @@ class InvoiceRepository {
         }
       }
       nextSeq = maxSeq + 1;
-      await _database.into(_database.invoiceSequences).insert(
+      await _database
+          .into(_database.invoiceSequences)
+          .insert(
             InvoiceSequencesCompanion.insert(
               businessId: businessId,
               lastSequence: Value(nextSeq),
@@ -558,7 +655,6 @@ class InvoiceRepository {
     return 'OB-$padded';
   }
 }
-
 
 class BillingSummary {
   const BillingSummary({

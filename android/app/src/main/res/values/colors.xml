@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#126E5D</color>
+    <!-- Keep the adaptive icon background neutral so the white circular logo
+         is not surrounded by a green square on the launcher. -->
+    <color name="ic_launcher_background">#FFFFFF</color>
 </resources>

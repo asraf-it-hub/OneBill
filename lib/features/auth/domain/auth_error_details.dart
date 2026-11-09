@@ -22,6 +22,18 @@ class AuthErrorDetails {
   factory AuthErrorDetails.fromError(Object error) {
     final str = error.toString();
 
+    // Google Play services error 10 is DEVELOPER_ERROR. It means the
+    // package/certificate is not registered for Google Sign-In (most often
+    // the release SHA-1 is missing from the Android OAuth client).
+    if (str.contains('ApiException: 10') || str.contains('DEVELOPER_ERROR')) {
+      return const AuthErrorDetails(
+        type: AuthErrorType.somethingWentWrong,
+        title: 'Google sign-in setup problem',
+        message:
+            'Google sign-in is not configured for this app build. Please try again later or use email sign-in.',
+      );
+    }
+
     // 1. Connection/Network errors (including Google Sign-In offline network errors)
     if (str.contains('SocketException') ||
         str.contains('Failed host lookup') ||
@@ -36,7 +48,8 @@ class AuthErrorDetails {
       return const AuthErrorDetails(
         type: AuthErrorType.connectionProblem,
         title: 'Connection problem',
-        message: 'No internet connection. Please check your network and try again.',
+        message:
+            'No internet connection. Please check your network and try again.',
       );
     }
 
@@ -133,7 +146,10 @@ class AuthErrorDetails {
     return AuthErrorDetails(
       type: AuthErrorType.somethingWentWrong,
       title: 'Something went wrong',
-      message: str.replaceAll('Exception: ', '').replaceAll('PlatformException(', '').replaceAll(')', ''),
+      message: str
+          .replaceAll('Exception: ', '')
+          .replaceAll('PlatformException(', '')
+          .replaceAll(')', ''),
     );
   }
 }

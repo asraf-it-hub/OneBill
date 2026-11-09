@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../../../core/localization/app_localizations.dart';
 
-/// Shows a confirmation dialog to move a business to the recycle bin.
+/// Shows a confirmation dialog for permanent business deletion.
 /// Requires the user to type the exact business name to confirm.
 ///
-/// Places [Cancel] on the left and [Move to Recycle Bin] on the right.
+/// Places [Cancel] on the left and the destructive action on the right.
 /// Styled for high contrast and readability in both dark and light modes.
 Future<bool?> showConfirmDeleteBusinessDialog(
   BuildContext context, {
@@ -46,7 +46,7 @@ Future<bool?> showConfirmDeleteBusinessDialog(
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    tr(dialogContext, 'Move this business to the recycle bin?'),
+                    tr(dialogContext, 'Delete Business Permanently?'),
                     style: TextStyle(
                       color: isDark
                           ? const Color(0xFFF87171)
@@ -80,7 +80,7 @@ Future<bool?> showConfirmDeleteBusinessDialog(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          tr(dialogContext, 'Business moved to recycle bin'),
+                          tr(dialogContext, 'Permanent deletion'),
                           style: TextStyle(
                             color: isDark
                                 ? const Color(0xFFFCA5A5)
@@ -92,8 +92,8 @@ Future<bool?> showConfirmDeleteBusinessDialog(
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          '${tr(dialogContext, 'You are about to move')} "$cleanName" '
-                          '${tr(dialogContext, 'to the recycle bin. Its records will remain available for restoration:')}',
+                          '${tr(dialogContext, 'You are about to permanently delete')} "$cleanName". '
+                          '${tr(dialogContext, 'All local and cloud records will be removed and cannot be restored.')}',
                           style: TextStyle(
                             fontSize: 12.5,
                             color: isDark
@@ -235,7 +235,7 @@ Future<bool?> showConfirmDeleteBusinessDialog(
                                   : const Color(0x99DC2626)),
                       ),
                       label: Text(
-                        tr(dialogContext, 'Move to recycle bin'),
+                        tr(dialogContext, 'Delete permanently'),
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           color: isMatch

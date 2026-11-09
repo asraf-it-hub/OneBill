@@ -196,6 +196,17 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
       await ref.read(syncWorkerProvider).restoreAccount(expectedUserId: userId);
       if (Supabase.instance.client.auth.currentUser?.id == userId) {
         ref.invalidate(sessionProvider);
+        // The business/session language belongs to this account. Apply it
+        // after account restore so a previous account's global preference
+        // cannot make a Telugu/Hindi workspace open in English.
+        final restoredSession = await ref.read(sessionProvider.future);
+        final restoredLanguage = restoredSession?.localeCode;
+        if (restoredLanguage != null &&
+            {'en', 'hi', 'te'}.contains(restoredLanguage)) {
+          await ref
+              .read(appLanguageProvider.notifier)
+              .setLanguage(restoredLanguage);
+        }
         if (mounted) {
           setState(() {
             _validatedUserId = userId;
@@ -2839,8 +2850,7 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
     try {
       await ref
           .read(businessRepositoryProvider)
-          .deleteBusiness(businessId: business.id);
-      ref.read(syncWorkerProvider).syncBusiness(business.id);
+          .deleteBusinessPermanently(businessId: business.id);
 
       ref.invalidate(sessionProvider);
       ref.invalidate(businessesProvider(business.accountId));
@@ -2852,7 +2862,7 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              '${_tr(context, "Business moved to recycle bin:")} ${business.name}',
+              '${_tr(context, "Business deleted:")} ${business.name}',
             ),
           ),
         );
@@ -3047,7 +3057,7 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
                 tooltip: 'Sync status',
                 icon: Icon(
                   syncStatus.maybeWhen(
-                    data: (status) => status.failed > 0
+                    data: (status) => status.permanent > 0
                         ? Icons.sync_problem_outlined
                         : status.pending > 0
                         ? Icons.cloud_upload_outlined
@@ -3261,30 +3271,36 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
             ),
           ],
         ),
-        body: PageView(
-          controller: _pageController,
-          physics: const BouncingScrollPhysics(),
-          onPageChanged: (value) {
-            setState(() {
-              _tab = value;
-              if (value < 4) {
-                _bottomTab = value;
-              }
-            });
-          },
+        body: Column(
           children: [
-            _DashboardTab(
-              businessId: session.activeBusinessId!,
-              customers: customers,
-              summary: summary,
-              onShowCustomers: () => _setTab(1),
+            Expanded(
+              child: PageView(
+                controller: _pageController,
+                physics: const BouncingScrollPhysics(),
+                onPageChanged: (value) {
+                  setState(() {
+                    _tab = value;
+                    if (value < 4) {
+                      _bottomTab = value;
+                    }
+                  });
+                },
+                children: [
+                  _DashboardTab(
+                    businessId: session.activeBusinessId!,
+                    customers: customers,
+                    summary: summary,
+                    onShowCustomers: () => _setTab(1),
+                  ),
+                  _CustomersTab(
+                    businessId: session.activeBusinessId!,
+                    customers: customers,
+                  ),
+                  _IncomeTab(businessId: session.activeBusinessId!),
+                  _ExpensesTab(businessId: session.activeBusinessId!),
+                ],
+              ),
             ),
-            _CustomersTab(
-              businessId: session.activeBusinessId!,
-              customers: customers,
-            ),
-            _IncomeTab(businessId: session.activeBusinessId!),
-            _ExpensesTab(businessId: session.activeBusinessId!),
           ],
         ),
         floatingActionButton: _tab == 2
@@ -3460,18 +3476,33 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
               'Some changes for this account are still waiting to sync. Sync them before signing out to keep your data current.',
             ),
           ),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, 'cancel'),
-              child: Text(_tr(dialogContext, 'Cancel')),
-            ),
-            OutlinedButton(
-              onPressed: () => Navigator.pop(dialogContext, 'keep'),
-              child: Text(_tr(dialogContext, 'Keep data and sign out')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, 'sync'),
-              child: Text(_tr(dialogContext, 'Sync now')),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, 'cancel'),
+                  child: Text(_tr(dialogContext, 'Cancel')),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  onPressed: () => Navigator.pop(dialogContext, 'keep'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(50),
+                  ),
+                  child: Text(_tr(dialogContext, 'Keep data and sign out')),
+                ),
+                const SizedBox(height: 10),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialogContext, 'sync'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(50),
+                  ),
+                  child: Text(_tr(dialogContext, 'Sync now')),
+                ),
+              ],
             ),
           ],
         ),
@@ -3541,14 +3572,25 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
                   'Your unsynchronized data will be kept safely on this device and restored when you sign in to this same account again. You can cancel and try again later.',
                 ),
               ),
+              actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
               actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(dialogContext, false),
-                  child: Text(_tr(dialogContext, 'Cancel')),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(dialogContext, true),
-                  child: Text(_tr(dialogContext, 'Keep data and sign out')),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialogContext, false),
+                      child: Text(_tr(dialogContext, 'Cancel')),
+                    ),
+                    const SizedBox(height: 8),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(dialogContext, true),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(50),
+                      ),
+                      child: Text(_tr(dialogContext, 'Keep data and sign out')),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -3995,7 +4037,10 @@ class _DashboardTab extends StatelessWidget {
             onTap: () => showModalBottomSheet<void>(
               context: context,
               isScrollControlled: true,
-              builder: (_) => _OverdueInvoicesSheet(businessId: businessId),
+              builder: (_) => _OverdueInvoicesSheet(
+                businessId: businessId,
+                isOverdueOnly: true,
+              ),
             ),
           ),
         ),
@@ -5754,6 +5799,22 @@ class _ActivityTab extends ConsumerWidget {
                       ),
                     ),
                   );
+                } else if (status.startsWith('failed_permanent:')) {
+                  trailingWidget = Tooltip(
+                    message: _tr(context, 'Needs attention'),
+                    child: Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: Colors.red.withValues(alpha: 0.1),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.warning_amber_rounded,
+                        color: Color(0xFFDC2626),
+                        size: 18,
+                      ),
+                    ),
+                  );
                 } else if (status.startsWith('failed')) {
                   trailingWidget = Tooltip(
                     message: _tr(context, 'Sync error'),
@@ -5772,7 +5833,10 @@ class _ActivityTab extends ConsumerWidget {
                   );
                 } else {
                   trailingWidget = Tooltip(
-                    message: _tr(context, 'Saved locally · Waiting to sync'),
+                    message: _tr(
+                      context,
+                      'Saved on this phone · Waiting for cloud backup',
+                    ),
                     child: Container(
                       padding: const EdgeInsets.all(6),
                       decoration: BoxDecoration(
@@ -6277,6 +6341,41 @@ class _ReportsTab extends StatelessWidget {
   );
 }
 
+String _syncOperationStatusText(BuildContext context, String status) {
+  if (status == 'synced') return _tr(context, 'Backed up to cloud');
+  if (status == 'pending') {
+    return _tr(context, 'Saved on this phone · Waiting for cloud backup');
+  }
+  if (status.startsWith('failed_permanent:')) {
+    return _tr(context, 'Saved on this phone · Needs review');
+  }
+  if (status.startsWith('failed:')) {
+    return _tr(context, 'Saved on this phone · Cloud backup will retry');
+  }
+  return status;
+}
+
+String _syncOperationName(BuildContext context, String operationType) {
+  final labels = <String, String>{
+    'InvoiceCreated': 'Invoice',
+    'InvoiceUpdated': 'Invoice',
+    'InvoiceVoided': 'Invoice',
+    'PaymentRecorded': 'Payment',
+    'PaymentReversed': 'Payment reversal',
+    'CustomerCreated': 'Customer',
+    'CustomerUpdated': 'Customer',
+    'CustomerArchived': 'Customer archive',
+    'IncomeCreated': 'Income entry',
+    'ExpenseCreated': 'Expense entry',
+    'BusinessCreated': 'Business setup',
+    'BusinessUpdated': 'Business details',
+    'BusinessProfileUpdated': 'Business details',
+    'PaperReceiptCreated': 'Paper receipt',
+    'PaperReceiptDeleted': 'Paper receipt removal',
+  };
+  return _tr(context, labels[operationType] ?? 'Business change');
+}
+
 class _SyncQueueSheet extends ConsumerWidget {
   const _SyncQueueSheet({required this.businessId});
   final String businessId;
@@ -6322,16 +6421,11 @@ class _SyncQueueSheet extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Sync queue',
+                  _tr(context, 'Cloud Backup Status'),
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 8),
-                Text(
-                  _tr(
-                    context,
-                    'Local changes are safe. Failed operations can be retried when connectivity is available.',
-                  ),
-                ),
+                Text(_tr(context, 'Cloud backup status is shown below.')),
                 const SizedBox(height: 16),
                 Expanded(
                   child: items.isEmpty
@@ -6345,21 +6439,35 @@ class _SyncQueueSheet extends ConsumerWidget {
                             return ListTile(
                               contentPadding: EdgeInsets.zero,
                               leading: Icon(
-                                operation.status.startsWith('failed')
+                                operation.status.startsWith('failed_permanent:')
+                                    ? Icons.warning_amber_outlined
+                                    : operation.status.startsWith('failed')
                                     ? Icons.error_outline
                                     : Icons.schedule_outlined,
                               ),
-                              title: Text(operation.operationType),
+                              title: Text(
+                                _syncOperationName(
+                                  context,
+                                  operation.operationType,
+                                ),
+                              ),
                               subtitle: Text(
-                                operation.status.startsWith('failed:')
-                                    ? operation.status.substring(8)
-                                    : operation.status,
+                                _syncOperationStatusText(
+                                  context,
+                                  operation.status,
+                                ),
                               ),
                               trailing: operation.status.startsWith('failed')
                                   ? TextButton(
                                       onPressed: () =>
                                           _retry(context, ref, operation.id),
-                                      child: Text(_tr(context, 'Retry')),
+                                      child: Text(
+                                        operation.status.startsWith(
+                                              'failed_permanent:',
+                                            )
+                                            ? _tr(context, 'Review and retry')
+                                            : _tr(context, 'Retry'),
+                                      ),
                                     )
                                   : null,
                             );
@@ -7319,11 +7427,11 @@ class _BusinessSettingsSheetState
                   Icons.cloud_sync_outlined,
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
-                title: Text(_tr(context, 'Sync Queue & Status')),
+                title: Text(_tr(context, 'Cloud Backup Status')),
                 subtitle: Text(
                   _tr(
                     context,
-                    'Check offline queued operations and retry status',
+                    'See which changes are backed up and which are saved only on this phone',
                   ),
                 ),
                 trailing: const Icon(Icons.chevron_right_rounded),
@@ -8740,6 +8848,22 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
 
   Widget _buildReceiptWidget(String raw) {
     final trimmed = raw.trim();
+    if (_isRemoteReceiptPath(trimmed)) {
+      return FutureBuilder<Uint8List>(
+        future: _downloadRemoteReceipt(trimmed),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const Center(
+              child: Icon(Icons.broken_image_outlined, size: 48),
+            );
+          }
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          return Image.memory(snapshot.data!, fit: BoxFit.contain);
+        },
+      );
+    }
     if (trimmed.startsWith('data:image/') || trimmed.length > 500) {
       try {
         final base64Data = trimmed.contains(',')
@@ -8758,6 +8882,17 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
 
   Widget _buildReceiptThumb(String raw) {
     final trimmed = raw.trim();
+    if (_isRemoteReceiptPath(trimmed)) {
+      return FutureBuilder<Uint8List>(
+        future: _downloadRemoteReceipt(trimmed),
+        builder: (context, snapshot) {
+          if (!snapshot.hasData) {
+            return const Icon(Icons.document_scanner_outlined, size: 24);
+          }
+          return Image.memory(snapshot.data!, fit: BoxFit.cover);
+        },
+      );
+    }
     if (trimmed.startsWith('data:image/') || trimmed.length > 500) {
       try {
         final base64Data = trimmed.contains(',')
@@ -8772,6 +8907,17 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
       return Image.file(file, fit: BoxFit.cover);
     }
     return const Icon(Icons.document_scanner_outlined, size: 24);
+  }
+
+  bool _isRemoteReceiptPath(String value) {
+    final userId = Supabase.instance.client.auth.currentUser?.id;
+    return userId != null && value.startsWith('$userId/');
+  }
+
+  Future<Uint8List> _downloadRemoteReceipt(String path) async {
+    return Supabase.instance.client.storage
+        .from('paper-receipts')
+        .download(path);
   }
 
   Future<(Uint8List, BusinessesData, Customer)> _pdfData(WidgetRef ref) async {

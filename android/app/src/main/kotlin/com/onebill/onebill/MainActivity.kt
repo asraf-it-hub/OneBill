@@ -26,6 +26,7 @@ class MainActivity : FlutterFragmentActivity() {
                     try {
                         val intent = Intent(Intent.ACTION_PICK).apply {
                             type = ContactsContract.CommonDataKinds.Phone.CONTENT_TYPE
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                         startActivityForResult(intent, REQUEST_CODE_PICK_CONTACT)
                     } catch (e: Exception) {
