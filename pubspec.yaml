@@ -2,7 +2,7 @@ name: onebill
 description: "A new Flutter project."
 publish_to: 'none'
 
-version: 1.0.0+12016
+version: 1.0.0+15000
 
 environment:
   sdk: ^3.12.2

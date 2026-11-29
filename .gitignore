@@ -44,6 +44,9 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
+# Node
+node_modules/
+
 # Per-developer cloud configuration. These files contain no server secret, but
 # keeping them local avoids accidentally targeting a personal development project.
 /tool/supabase.dev.json
