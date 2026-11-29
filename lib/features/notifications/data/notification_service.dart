@@ -350,6 +350,7 @@ class NotificationService {
           : '';
       final lang = await _getLanguageCode(invoice.businessId);
 
+      final localDue = dueAt.toLocal();
       final steps =
           <
             ({
@@ -363,7 +364,7 @@ class NotificationService {
             (
               stepIndex: 0,
               categoryKey: NotificationCategories.invoiceDueSoon,
-              scheduleDate: dueAt.subtract(const Duration(days: 7)),
+              scheduleDate: localDue.subtract(const Duration(days: 7)),
               title: '$bizPrefix${trLang('Invoice due in 7 days', lang)}',
               body:
                   '$customerName · ${_rupees(remainingPaise)} · ${trLang('Invoice', lang)} #${invoice.invoiceNumber}',
@@ -371,7 +372,7 @@ class NotificationService {
             (
               stepIndex: 1,
               categoryKey: NotificationCategories.invoiceDueSoon,
-              scheduleDate: dueAt.subtract(const Duration(days: 1)),
+              scheduleDate: localDue.subtract(const Duration(days: 1)),
               title: '$bizPrefix${trLang('Invoice due tomorrow', lang)}',
               body:
                   '$customerName · ${_rupees(remainingPaise)} · ${trLang('Invoice', lang)} #${invoice.invoiceNumber}',
@@ -379,7 +380,13 @@ class NotificationService {
             (
               stepIndex: 2,
               categoryKey: NotificationCategories.invoiceDueToday,
-              scheduleDate: DateTime(dueAt.year, dueAt.month, dueAt.day, 9, 0),
+              scheduleDate: DateTime(
+                localDue.year,
+                localDue.month,
+                localDue.day,
+                9,
+                0,
+              ),
               title: '$bizPrefix${trLang('Invoice due today', lang)}',
               body:
                   '$customerName · ${_rupees(remainingPaise)} · ${trLang('Invoice', lang)} #${invoice.invoiceNumber}',
@@ -389,9 +396,9 @@ class NotificationService {
                 stepIndex: 2 + day,
                 categoryKey: NotificationCategories.invoiceOverdue,
                 scheduleDate: DateTime(
-                  dueAt.year,
-                  dueAt.month,
-                  dueAt.day + day,
+                  localDue.year,
+                  localDue.month,
+                  localDue.day + day,
                   9,
                   0,
                 ),
@@ -841,9 +848,11 @@ class NotificationService {
                 ))
                 .get();
 
-        final bizPayments = await (_db.select(
-          _db.payments,
-        )..where((p) => p.businessId.equals(business.id))).get();
+        final bizPayments =
+            await (_db.select(_db.payments)..where(
+                  (p) => p.businessId.equals(business.id) & p.deletedAt.isNull(),
+                ))
+                .get();
 
         final dailyNotifId = _generateDeterministicId(
           '${business.id}_daily_summary',
@@ -1434,9 +1443,12 @@ class NotificationService {
           : <Invoice>[];
 
       final bizPayments = effectiveBizId != null
-          ? await (_db.select(
-              _db.payments,
-            )..where((p) => p.businessId.equals(effectiveBizId))).get()
+          ? await (_db.select(_db.payments)..where(
+                  (p) =>
+                      p.businessId.equals(effectiveBizId) &
+                      p.deletedAt.isNull(),
+                ))
+                .get()
           : <Payment>[];
 
       final todayPayments = bizPayments.where((p) {
@@ -1548,9 +1560,12 @@ class NotificationService {
           : <Invoice>[];
 
       final bizPayments = effectiveBizId != null
-          ? await (_db.select(
-              _db.payments,
-            )..where((p) => p.businessId.equals(effectiveBizId))).get()
+          ? await (_db.select(_db.payments)..where(
+                  (p) =>
+                      p.businessId.equals(effectiveBizId) &
+                      p.deletedAt.isNull(),
+                ))
+                .get()
           : <Payment>[];
 
       final weekPayments = bizPayments
@@ -1651,9 +1666,12 @@ class NotificationService {
           : <Invoice>[];
 
       final bizPayments = effectiveBizId != null
-          ? await (_db.select(
-              _db.payments,
-            )..where((p) => p.businessId.equals(effectiveBizId))).get()
+          ? await (_db.select(_db.payments)..where(
+                  (p) =>
+                      p.businessId.equals(effectiveBizId) &
+                      p.deletedAt.isNull(),
+                ))
+                .get()
           : <Payment>[];
 
       final monthPayments = bizPayments

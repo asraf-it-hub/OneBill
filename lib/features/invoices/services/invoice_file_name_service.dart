@@ -30,7 +30,7 @@ abstract final class InvoiceFileNameService {
     if (clean.isEmpty) return '';
 
     // Replace invalid characters on Windows, macOS, Android, Linux with dash
-    clean = clean.replaceAll(RegExp(r'[/\:\*\?"<>\|]'), '-');
+    clean = clean.replaceAll(RegExp(r'[/\\:\*\?"<>\|]'), '-');
     // Replace whitespace and multiple consecutive hyphens with a single hyphen
     clean = clean.replaceAll(RegExp(r'\s+'), '-');
     clean = clean.replaceAll(RegExp(r'-+'), '-');

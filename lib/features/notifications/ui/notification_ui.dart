@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/localization/app_localizations.dart';
@@ -902,79 +903,83 @@ class NotificationSettingsScreen extends ConsumerWidget {
                     }
                   },
                 ),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.today_outlined),
-                  label: Text(tr(context, 'Test Daily Summary')),
-                  onPressed: () async {
-                    final service = ref.read(notificationServiceProvider);
-                    await service.requestPermissionWithExplainer(context);
-                    final activeBizId = ref
-                        .read(sessionProvider)
-                        .valueOrNull
-                        ?.activeBusinessId;
-                    await service.showTestDailySummary(businessId: activeBizId);
-                    if (context.mounted) {
-                      AppToast.showSuccess(
-                        context,
-                        tr(
-                          context,
-                          'Daily summary test notification triggered!',
-                        ),
+                if (kDebugMode) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.today_outlined),
+                    label: Text(tr(context, 'Test Daily Summary')),
+                    onPressed: () async {
+                      final service = ref.read(notificationServiceProvider);
+                      await service.requestPermissionWithExplainer(context);
+                      final activeBizId = ref
+                          .read(sessionProvider)
+                          .valueOrNull
+                          ?.activeBusinessId;
+                      await service.showTestDailySummary(
+                        businessId: activeBizId,
                       );
-                    }
-                  },
-                ),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.date_range_outlined),
-                  label: Text(tr(context, 'Test Weekly Summary')),
-                  onPressed: () async {
-                    final service = ref.read(notificationServiceProvider);
-                    await service.requestPermissionWithExplainer(context);
-                    final activeBizId = ref
-                        .read(sessionProvider)
-                        .valueOrNull
-                        ?.activeBusinessId;
-                    await service.showTestWeeklySummary(
-                      businessId: activeBizId,
-                    );
-                    if (context.mounted) {
-                      AppToast.showSuccess(
-                        context,
-                        tr(
+                      if (context.mounted) {
+                        AppToast.showSuccess(
                           context,
-                          'Weekly summary test notification triggered!',
-                        ),
+                          tr(
+                            context,
+                            'Daily summary test notification triggered!',
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.date_range_outlined),
+                    label: Text(tr(context, 'Test Weekly Summary')),
+                    onPressed: () async {
+                      final service = ref.read(notificationServiceProvider);
+                      await service.requestPermissionWithExplainer(context);
+                      final activeBizId = ref
+                          .read(sessionProvider)
+                          .valueOrNull
+                          ?.activeBusinessId;
+                      await service.showTestWeeklySummary(
+                        businessId: activeBizId,
                       );
-                    }
-                  },
-                ),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.calendar_month_outlined),
-                  label: Text(tr(context, 'Test Monthly Summary')),
-                  onPressed: () async {
-                    final service = ref.read(notificationServiceProvider);
-                    await service.requestPermissionWithExplainer(context);
-                    final activeBizId = ref
-                        .read(sessionProvider)
-                        .valueOrNull
-                        ?.activeBusinessId;
-                    await service.showTestMonthlySummary(
-                      businessId: activeBizId,
-                    );
-                    if (context.mounted) {
-                      AppToast.showSuccess(
-                        context,
-                        tr(
+                      if (context.mounted) {
+                        AppToast.showSuccess(
                           context,
-                          'Monthly performance test notification triggered!',
-                        ),
+                          tr(
+                            context,
+                            'Weekly summary test notification triggered!',
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.calendar_month_outlined),
+                    label: Text(tr(context, 'Test Monthly Summary')),
+                    onPressed: () async {
+                      final service = ref.read(notificationServiceProvider);
+                      await service.requestPermissionWithExplainer(context);
+                      final activeBizId = ref
+                          .read(sessionProvider)
+                          .valueOrNull
+                          ?.activeBusinessId;
+                      await service.showTestMonthlySummary(
+                        businessId: activeBizId,
                       );
-                    }
-                  },
-                ),
+                      if (context.mounted) {
+                        AppToast.showSuccess(
+                          context,
+                          tr(
+                            context,
+                            'Monthly performance test notification triggered!',
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                ],
               ],
             ),
           ),

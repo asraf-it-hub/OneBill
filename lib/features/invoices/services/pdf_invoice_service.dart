@@ -142,7 +142,9 @@ class PdfInvoiceService {
     final height = (textPainter.height * scale).ceil().clamp(1, 4096);
 
     final img = await picture.toImage(width, height);
+    picture.dispose();
     final byteData = await img.toByteData(format: ui.ImageByteFormat.png);
+    img.dispose();
     final bytes = byteData!.buffer.asUint8List();
 
     return pw.Image(
@@ -193,6 +195,9 @@ class PdfInvoiceService {
 
     // Load UPI QR image if present locally or as Base64 data URI
     final qrImage = _loadMemoryImage(business.paymentQrImage);
+    final upiUrl = (business.upiId != null && business.upiId!.trim().isNotEmpty)
+        ? 'upi://pay?pa=${Uri.encodeComponent(business.upiId!.trim())}&pn=${Uri.encodeComponent(business.upiName?.trim().isNotEmpty == true ? business.upiName!.trim() : business.name)}&cu=INR${balance > 0 ? '&am=${(balance / 100).toStringAsFixed(2)}' : ''}'
+        : null;
 
     // Load OneBill official logo for branding footer
     final oneBillLogo = _cachedOneBillLogo;
@@ -745,7 +750,7 @@ class PdfInvoiceService {
               child: pw.Row(
                 crossAxisAlignment: pw.CrossAxisAlignment.center,
                 children: [
-                  if (qrImage != null) ...[
+                  if (qrImage != null || upiUrl != null) ...[
                     pw.Container(
                       width: 90,
                       height: 90,
@@ -756,7 +761,12 @@ class PdfInvoiceService {
                         border: pw.Border.all(color: borderGrey, width: 0.75),
                       ),
                       child: pw.Center(
-                        child: pw.Image(qrImage, fit: pw.BoxFit.contain),
+                        child: qrImage != null
+                            ? pw.Image(qrImage, fit: pw.BoxFit.contain)
+                            : pw.BarcodeWidget(
+                                barcode: pw.Barcode.qrCode(),
+                                data: upiUrl!,
+                              ),
                       ),
                     ),
                     pw.SizedBox(width: 16),
@@ -779,7 +789,7 @@ class PdfInvoiceService {
                           ),
                         ),
                         pw.SizedBox(height: 4),
-                        if (qrImage != null)
+                        if (qrImage != null || upiUrl != null)
                           pw.Text(
                             'Scan QR code with any UPI app to pay',
                             style: pw.TextStyle(
@@ -842,7 +852,7 @@ class PdfInvoiceService {
           ],
 
           // 7. FOOTER
-          pw.Spacer(),
+          pw.SizedBox(height: 20),
           pw.Divider(color: borderGrey, thickness: 0.75),
           pw.SizedBox(height: 10),
           pw.Center(
@@ -950,7 +960,7 @@ class PdfInvoiceService {
     }
 
     final upiUrl = (business.upiId != null && business.upiId!.trim().isNotEmpty)
-        ? 'upi://pay?pa=${business.upiId!.trim()}&pn=${Uri.encodeComponent(business.upiName?.trim().isNotEmpty == true ? business.upiName!.trim() : business.name)}&cu=INR${balance > 0 ? '&am=${(balance / 100).toStringAsFixed(2)}' : ''}'
+        ? 'upi://pay?pa=${Uri.encodeComponent(business.upiId!.trim())}&pn=${Uri.encodeComponent(business.upiName?.trim().isNotEmpty == true ? business.upiName!.trim() : business.name)}&cu=INR${balance > 0 ? '&am=${(balance / 100).toStringAsFixed(2)}' : ''}'
         : null;
 
     final accountHolderName = (business.upiName != null && business.upiName!.trim().isNotEmpty)

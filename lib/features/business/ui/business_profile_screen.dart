@@ -165,11 +165,13 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
       final localFile = File(
         '${assetsDirectory.path}/${assetName}_${widget.businessId}.jpg',
       );
-      if (!await localFile.exists()) {
+      try {
         final bytes = await Supabase.instance.client.storage
             .from('paper-receipts')
             .download(path);
         await localFile.writeAsBytes(bytes, flush: true);
+      } catch (_) {
+        if (!await localFile.exists()) return;
       }
       if (!mounted) return;
       setState(() {
@@ -260,52 +262,65 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
   }
 
   Future<void> _pickImage({required bool isLogo}) async {
-    final picker = ImagePicker();
-    final pickedFile = await picker.pickImage(
-      source: ImageSource.gallery,
-      imageQuality: 85,
-      maxWidth: 800,
-      maxHeight: 800,
-    );
+    try {
+      final picker = ImagePicker();
+      final pickedFile = await picker.pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 800,
+        maxHeight: 800,
+      );
 
-    if (pickedFile == null) return;
+      if (pickedFile == null || !mounted) return;
 
-    final bytes = await pickedFile.readAsBytes();
+      final bytes = await pickedFile.readAsBytes();
+      if (!mounted) return;
 
-    if (!isLogo) {
-      final image = await decodeImageFromList(bytes);
-      if (image.width < 300 || image.height < 300) {
-        setState(() {
-          _qrResolutionWarning =
-              'Low QR image resolution (${image.width}x${image.height}). A clearer image is recommended for scanning.';
-        });
-      } else {
-        setState(() => _qrResolutionWarning = null);
+      if (!isLogo) {
+        final image = await decodeImageFromList(bytes);
+        if (!mounted) return;
+        if (image.width < 300 || image.height < 300) {
+          setState(() {
+            _qrResolutionWarning =
+                'Low QR image resolution (${image.width}x${image.height}). A clearer image is recommended for scanning.';
+          });
+        } else {
+          setState(() => _qrResolutionWarning = null);
+        }
+      }
+
+      final appDir = await getApplicationDocumentsDirectory();
+      final assetsDir = Directory(p.join(appDir.path, 'business_assets'));
+      if (!await assetsDir.exists()) {
+        await assetsDir.create(recursive: true);
+      }
+      final ext = p.extension(pickedFile.path).isNotEmpty
+          ? p.extension(pickedFile.path)
+          : '.png';
+      final prefix = isLogo ? 'logo' : 'qr';
+      final targetPath = p.join(
+        assetsDir.path,
+        '${prefix}_${DateTime.now().millisecondsSinceEpoch}$ext',
+      );
+      await File(targetPath).writeAsBytes(bytes);
+      if (!mounted) return;
+
+      setState(() {
+        if (isLogo) {
+          _logoImagePath = targetPath;
+        } else {
+          _paymentQrImagePath = targetPath;
+        }
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(tr(context, 'Unable to select image')),
+          ),
+        );
       }
     }
-
-    final appDir = await getApplicationDocumentsDirectory();
-    final assetsDir = Directory(p.join(appDir.path, 'business_assets'));
-    if (!await assetsDir.exists()) {
-      await assetsDir.create(recursive: true);
-    }
-    final ext = p.extension(pickedFile.path).isNotEmpty
-        ? p.extension(pickedFile.path)
-        : '.png';
-    final prefix = isLogo ? 'logo' : 'qr';
-    final targetPath = p.join(
-      assetsDir.path,
-      '${prefix}_${DateTime.now().millisecondsSinceEpoch}$ext',
-    );
-    await File(targetPath).writeAsBytes(bytes);
-
-    setState(() {
-      if (isLogo) {
-        _logoImagePath = targetPath;
-      } else {
-        _paymentQrImagePath = targetPath;
-      }
-    });
   }
 
   Widget _buildImagePreview(
@@ -1042,12 +1057,16 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
   }
 
   Widget _buildDangerZoneSection(ThemeData theme) {
+    final isDark = theme.brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: const Color(0xFFFEF2F2),
+        color: isDark ? const Color(0xFF2A1215) : const Color(0xFFFEF2F2),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFFCA5A5), width: 1.5),
+        border: Border.all(
+          color: isDark ? const Color(0xFF7F1D1D) : const Color(0xFFFCA5A5),
+          width: 1.5,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1063,10 +1082,12 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
               Expanded(
                 child: Text(
                   tr(context, 'Danger Zone - Business Deletion'),
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.bold,
-                    color: Color(0xFF991B1B),
+                    color: isDark
+                        ? const Color(0xFFFCA5A5)
+                        : const Color(0xFF991B1B),
                   ),
                 ),
               ),
@@ -1076,11 +1097,13 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
           Text(
             tr(
               context,
-              'Permanently delete this business and remove all invoices, customers, inventory, expenses, and cloud sync records. This action is irreversible.',
+              'Permanently delete this business and remove all invoices, customers, expenses, and cloud sync records. This action is irreversible.',
             ),
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 12.5,
-              color: Color(0xFF7F1D1D),
+              color: isDark
+                  ? const Color(0xFFFECACA)
+                  : const Color(0xFF7F1D1D),
               height: 1.4,
             ),
           ),

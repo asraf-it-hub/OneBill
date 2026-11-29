@@ -235,13 +235,13 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
         // App was closed or killed while in password recovery. Force the
         // session back to the auth screen, but preserve offline financial data.
         await storage.delete(key: 'onebill.auth.in_password_recovery');
+        ref.read(isSigningOutProvider.notifier).state = true;
         try {
           await ref.read(notificationServiceProvider).cancelAll();
         } catch (_) {}
         try {
           await ref.read(authServiceProvider).signOut();
         } catch (_) {}
-        ref.read(isSigningOutProvider.notifier).state = true;
         ref.read(isPasswordRecoveryProvider.notifier).state = false;
         ref.read(passwordRecoveryErrorProvider.notifier).state = null;
         ref.read(passwordRecoveryUriProvider.notifier).state = null;
@@ -339,9 +339,12 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
   Future<void> _handleUri(Uri uri) async {
     final fragment = uri.fragment;
     final query = uri.queryParameters;
-    final fragmentParams = fragment.isNotEmpty
-        ? Uri.splitQueryString(fragment)
-        : <String, String>{};
+    var fragmentParams = <String, String>{};
+    if (fragment.isNotEmpty) {
+      try {
+        fragmentParams = Uri.splitQueryString(fragment);
+      } catch (_) {}
+    }
 
     final error = query['error'] ?? fragmentParams['error'];
     final errorDesc =
@@ -2516,14 +2519,7 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
       unawaited(_maybeShowLocalFirstOnboarding());
     });
     if (AppEnvironment.cloudConfigured) {
-      _syncQueueSubscription = ref.listenManual<AsyncValue<SyncQueueStatus>>(
-        syncQueueStatusProvider(widget.session.activeBusinessId!),
-        (previous, next) {
-          final before = previous?.value?.pending ?? 0;
-          final now = next.value?.pending ?? 0;
-          if (now > 0 && now > before) _syncNow();
-        },
-      );
+      _subscribeToSyncQueue(widget.session.activeBusinessId);
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         // Rehydrate the account on every authenticated app start, including
         // sign-out/sign-in cycles where local data already exists.
@@ -2722,9 +2718,36 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
     } catch (_) {}
   }
 
+  void _subscribeToSyncQueue(String? businessId) {
+    _syncQueueSubscription?.close();
+    _syncQueueSubscription = null;
+    if (businessId == null || businessId.isEmpty || !AppEnvironment.cloudConfigured) {
+      return;
+    }
+    _syncQueueSubscription = ref.listenManual<AsyncValue<SyncQueueStatus>>(
+      syncQueueStatusProvider(businessId),
+      (previous, next) {
+        final before = previous?.value?.pending ?? 0;
+        final now = next.value?.pending ?? 0;
+        if (now > 0 && now > before) _syncNow();
+      },
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _HomeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.session.activeBusinessId != widget.session.activeBusinessId) {
+      _subscribeToSyncQueue(widget.session.activeBusinessId);
+    }
+  }
+
   void _syncNow() {
     if (!mounted) return;
-    ref.read(syncWorkerProvider).syncBusiness(widget.session.activeBusinessId!);
+    final businessId = widget.session.activeBusinessId;
+    if (businessId != null && businessId.isNotEmpty) {
+      ref.read(syncWorkerProvider).syncBusiness(businessId);
+    }
   }
 
   @override
@@ -2742,8 +2765,7 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_isSigningOut || ref.read(isSigningOutProvider)) return;
     final security = ref.read(securityServiceProvider);
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused ||
+    if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       security.markBackgrounded();
@@ -3416,6 +3438,12 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
   }
 
   void _handleBackPressed() {
+    if (_tab != 0) {
+      _lastBackPress = null;
+      _setTab(0);
+      return;
+    }
+
     final now = DateTime.now();
     final isSecondPress =
         _lastBackPress != null &&
@@ -3426,10 +3454,6 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
     }
 
     _lastBackPress = now;
-    if (_tab != 0) {
-      _setTab(0);
-      return;
-    }
 
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -3562,27 +3586,30 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
         showDialog<void>(
           context: context,
           barrierDismissible: false,
-          builder: (c) => Center(
-            child: Card(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 20,
+          builder: (c) => PopScope(
+            canPop: false,
+            child: Center(
+              child: Card(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(strokeWidth: 2.5),
-                    ),
-                    const SizedBox(width: 16),
-                    Text(_tr(c, 'Syncing...')),
-                  ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 20,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      ),
+                      const SizedBox(width: 16),
+                      Text(_tr(c, 'Syncing...')),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -3672,7 +3699,7 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
       await auth.signOut();
     } catch (_) {}
     try {
-      await security.markAuthenticated();
+      await security.clearPin();
     } catch (_) {}
 
     ref.invalidate(sessionProvider);
@@ -5174,9 +5201,9 @@ class _IncomeEditorState extends ConsumerState<_IncomeEditor> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !_isDirty || saving,
+    canPop: !_isDirty && !saving,
     onPopInvokedWithResult: (didPop, result) async {
-      if (didPop) return;
+      if (didPop || saving) return;
       final discard = await _showDiscardChangesDialog(context);
       if (discard && context.mounted) {
         Navigator.pop(context);
@@ -5544,9 +5571,9 @@ class _ExpenseEditorState extends ConsumerState<_ExpenseEditor> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !_isDirty || saving,
+    canPop: !_isDirty && !saving,
     onPopInvokedWithResult: (didPop, result) async {
-      if (didPop) return;
+      if (didPop || saving) return;
       final discard = await _showDiscardChangesDialog(context);
       if (discard && context.mounted) {
         Navigator.pop(context);
@@ -6633,87 +6660,100 @@ class _SyncQueueSheet extends ConsumerWidget {
           error: (error, _) => Text(
             '${_tr(context, 'Unable to load sync queue')}: ${_cleanErrorMessage(error, _tr(context, 'Something went wrong'))}',
           ),
-          data: (items) => SizedBox(
-            height: MediaQuery.sizeOf(context).height * 0.65,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  _tr(context, 'Cloud Backup Status'),
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 8),
-                Text(_tr(context, 'Cloud backup status is shown below.')),
-                const SizedBox(height: 8),
-                FutureBuilder<LocalSession?>(
-                  future: _loadSession(ref),
-                  builder: (context, snapshot) {
-                    final timestamp = snapshot.data?.lastSuccessfulSyncAt;
-                    final formatted = timestamp == null
-                        ? _tr(context, 'Never completed')
-                        : DateFormat.yMMMd(
-                            Localizations.localeOf(context).toLanguageTag(),
-                          ).add_jm().format(timestamp.toLocal());
-                    final pending = items
-                        .where((op) => op.status == 'pending')
-                        .length;
-                    return Text(
-                      '${_tr(context, 'Last successful backup')}: $formatted${pending > 0 ? ' · ${_tr(context, 'Backup pending')}' : ''}',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    );
-                  },
-                ),
-                const SizedBox(height: 16),
-                Expanded(
-                  child: items.isEmpty
-                      ? Center(
-                          child: Text(_tr(context, 'No queued operations.')),
-                        )
-                      : ListView.builder(
-                          itemCount: items.length,
-                          itemBuilder: (_, index) {
-                            final operation = items[index];
-                            return ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(
-                                operation.status.startsWith('failed_permanent:')
-                                    ? Icons.warning_amber_outlined
-                                    : operation.status.startsWith('failed')
-                                    ? Icons.error_outline
-                                    : Icons.schedule_outlined,
-                              ),
-                              title: Text(
-                                _syncOperationName(
-                                  context,
-                                  operation.operationType,
+          data: (items) {
+            // Completed operations are retained for the Activity history, but
+            // they are not part of the actionable backup queue. Showing them
+            // here made an old invoice look like it was uploading again on
+            // every app open.
+            final queueItems = items
+                .where((operation) => operation.status != 'synced')
+                .toList();
+            return SizedBox(
+              height: MediaQuery.sizeOf(context).height * 0.65,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    _tr(context, 'Cloud Backup Status'),
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(_tr(context, 'Cloud backup status is shown below.')),
+                  const SizedBox(height: 8),
+                  FutureBuilder<LocalSession?>(
+                    future: _loadSession(ref),
+                    builder: (context, snapshot) {
+                      final timestamp = snapshot.data?.lastSuccessfulSyncAt;
+                      final formatted = timestamp == null
+                          ? _tr(context, 'Never completed')
+                          : DateFormat.yMMMd(
+                              Localizations.localeOf(context).toLanguageTag(),
+                            ).add_jm().format(timestamp.toLocal());
+                      final pending = queueItems
+                          .where((op) => op.status == 'pending')
+                          .length;
+                      return Text(
+                        '${_tr(context, 'Last successful backup')}: $formatted${pending > 0 ? ' · ${_tr(context, 'Backup pending')}' : ''}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                  Expanded(
+                    child: queueItems.isEmpty
+                        ? Center(
+                            child: Text(
+                              _tr(context, 'All changes are backed up'),
+                            ),
+                          )
+                        : ListView.builder(
+                            itemCount: queueItems.length,
+                            itemBuilder: (_, index) {
+                              final operation = queueItems[index];
+                              return ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(
+                                  operation.status.startsWith(
+                                        'failed_permanent:',
+                                      )
+                                      ? Icons.warning_amber_outlined
+                                      : operation.status.startsWith('failed')
+                                      ? Icons.error_outline
+                                      : Icons.schedule_outlined,
                                 ),
-                              ),
-                              subtitle: Text(
-                                _syncOperationStatusText(
-                                  context,
-                                  operation.status,
+                                title: Text(
+                                  _syncOperationName(
+                                    context,
+                                    operation.operationType,
+                                  ),
                                 ),
-                              ),
-                              trailing: operation.status.startsWith('failed')
-                                  ? TextButton(
-                                      onPressed: () =>
-                                          _retry(context, ref, operation.id),
-                                      child: Text(
-                                        operation.status.startsWith(
-                                              'failed_permanent:',
-                                            )
-                                            ? _tr(context, 'Review and retry')
-                                            : _tr(context, 'Retry'),
-                                      ),
-                                    )
-                                  : null,
-                            );
-                          },
-                        ),
-                ),
-              ],
-            ),
-          ),
+                                subtitle: Text(
+                                  _syncOperationStatusText(
+                                    context,
+                                    operation.status,
+                                  ),
+                                ),
+                                trailing: operation.status.startsWith('failed')
+                                    ? TextButton(
+                                        onPressed: () =>
+                                            _retry(context, ref, operation.id),
+                                        child: Text(
+                                          operation.status.startsWith(
+                                                'failed_permanent:',
+                                              )
+                                              ? _tr(context, 'Review and retry')
+                                              : _tr(context, 'Retry'),
+                                        ),
+                                      )
+                                    : null,
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            );
+          },
         ),
       ),
     );
@@ -7027,6 +7067,7 @@ class _BusinessSettingsSheetState
     );
     if (confirmed != true || !context.mounted) return;
 
+    var dialogShown = true;
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -7056,23 +7097,41 @@ class _BusinessSettingsSheetState
         businessName: widget.business.name,
       );
 
-      if (context.mounted) {
+      if (dialogShown && context.mounted) {
+        dialogShown = false;
         Navigator.of(context, rootNavigator: true).pop();
       }
 
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [
-            XFile(
-              file.path,
-              mimeType: 'application/json',
-              name: 'OneBill_Backup_${widget.business.name}.json',
-            ),
-          ],
-          title: 'OneBill Backup - ${widget.business.name}',
-          text: 'OneBill business backup for ${widget.business.name}',
-        ),
-      );
+      final safeName = widget.business.name
+          .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
+          .replaceAll(RegExp(r'^_+|_+$'), '');
+      final exportName = safeName.isEmpty
+          ? 'OneBill_Backup.json'
+          : 'OneBill_Backup_$safeName.json';
+
+      try {
+        await SharePlus.instance.share(
+          ShareParams(
+            files: [
+              XFile(
+                file.path,
+                mimeType: 'application/json',
+                name: exportName,
+              ),
+            ],
+            title: 'OneBill Backup - ${widget.business.name}',
+            text: 'OneBill business backup for ${widget.business.name}',
+          ),
+        );
+      } finally {
+        Future<void>.delayed(const Duration(minutes: 5), () async {
+          try {
+            if (await file.exists()) {
+              await file.delete();
+            }
+          } catch (_) {}
+        });
+      }
 
       if (context.mounted) {
         AppToast.showSuccess(
@@ -7081,8 +7140,11 @@ class _BusinessSettingsSheetState
         );
       }
     } catch (e) {
-      if (context.mounted) {
+      if (dialogShown && context.mounted) {
+        dialogShown = false;
         Navigator.of(context, rootNavigator: true).pop();
+      }
+      if (context.mounted) {
         AppToast.showError(
           context,
           _cleanErrorMessage(e, _tr(context, 'Could not export backup')),
@@ -7239,7 +7301,7 @@ class _BusinessSettingsSheetState
   }
 
   Future<void> _saveLanguage(String newLanguage) async {
-    if (newLanguage == widget.business.preferredLanguage) return;
+    if (newLanguage == _language) return;
     setState(() {
       _language = newLanguage;
       _saving = true;
@@ -7305,13 +7367,17 @@ class _BusinessSettingsSheetState
       return;
     }
 
-    // 2. Check pending unsynced operations
+    // 2. Check pending unsynced operations across all businesses in this account
     int pendingSyncCount = 0;
     try {
       final db = ref.read(databaseProvider);
-      final pendingOps = await (db.select(
-        db.syncOperations,
-      )..where((s) => s.businessId.equals(widget.business.id))).get();
+      final accountBusinesses = await (db.select(db.businesses)
+            ..where((b) => b.accountId.equals(widget.business.accountId)))
+          .get();
+      final businessIds = accountBusinesses.map((b) => b.id).toSet();
+      final pendingOps = await (db.select(db.syncOperations)
+            ..where((s) => s.businessId.isIn(businessIds)))
+          .get();
       pendingSyncCount = pendingOps.length;
     } catch (_) {}
 
@@ -7375,9 +7441,6 @@ class _BusinessSettingsSheetState
       try {
         await security.clearPin();
       } catch (_) {}
-      try {
-        await const FlutterSecureStorage().deleteAll();
-      } catch (_) {}
       // Remove only this account's local rows. Never fall back to clearing
       // every account if a scoped cleanup fails.
       await db.deleteAccountData(accountId);
@@ -7410,19 +7473,29 @@ class _BusinessSettingsSheetState
         );
       }
     } catch (error) {
-      if (backendDeleted) {
-        // The cloud account is already gone; do not leave a stale authenticated
-        // session active if local cleanup encounters a recoverable failure.
-        try {
-          await auth.signOut();
-        } catch (_) {}
-        ref.read(isSigningOutProvider.notifier).state = true;
-        ref.invalidate(sessionProvider);
-        ref.invalidate(authSessionProvider);
-      }
       // Close progress dialog
       if (context.mounted) {
         Navigator.of(context, rootNavigator: true).pop();
+      }
+      if (backendDeleted) {
+        // The cloud account is already gone; do not leave a stale authenticated
+        // session active if local cleanup encounters a recoverable failure.
+        ref.read(isSigningOutProvider.notifier).state = true;
+        try {
+          await auth.signOut();
+        } catch (_) {}
+        ref.invalidate(sessionProvider);
+        ref.invalidate(authSessionProvider);
+        if (context.mounted) {
+          Navigator.of(context).pop();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: Colors.green.shade800,
+              content: Text(_tr(context, 'Account deleted successfully')),
+            ),
+          );
+        }
+        return;
       }
       if (!context.mounted) return;
 
@@ -7884,11 +7957,24 @@ class _BusinessSettingsSheetState
                       final url = Uri.parse(
                         'https://onebill.pages.dev/privacy-policy',
                       );
-                      if (await canLaunchUrl(url)) {
-                        await launchUrl(
+                      try {
+                        final launched = await launchUrl(
                           url,
                           mode: LaunchMode.externalApplication,
                         );
+                        if (!launched && context.mounted) {
+                          AppToast.showError(
+                            context,
+                            _tr(context, 'Could not open Privacy Policy'),
+                          );
+                        }
+                      } catch (_) {
+                        if (context.mounted) {
+                          AppToast.showError(
+                            context,
+                            _tr(context, 'Could not open Privacy Policy'),
+                          );
+                        }
                       }
                     },
                     icon: const Icon(Icons.privacy_tip_outlined, size: 16),
@@ -8943,9 +9029,13 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
   final String businessId;
   final Invoice invoice;
 
-  Future<void> _preview(BuildContext context, WidgetRef ref) async {
+  Future<void> _preview(
+    BuildContext context,
+    WidgetRef ref,
+    Invoice invoice,
+  ) async {
     try {
-      final (bytes, business, customer) = await _pdfData(ref);
+      final (bytes, business, customer) = await _pdfData(ref, invoice);
       final fileName = InvoiceFileNameService.generate(
         businessName: business.name,
         customerName: customer.name,
@@ -8968,9 +9058,13 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
     }
   }
 
-  Future<void> _share(BuildContext context, WidgetRef ref) async {
+  Future<void> _share(
+    BuildContext context,
+    WidgetRef ref,
+    Invoice invoice,
+  ) async {
     try {
-      final (bytes, business, customer) = await _pdfData(ref);
+      final (bytes, business, customer) = await _pdfData(ref, invoice);
       final fileName = InvoiceFileNameService.generate(
         businessName: business.name,
         customerName: customer.name,
@@ -9014,9 +9108,13 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
     }
   }
 
-  Future<void> _printPaperReceipt(BuildContext context, WidgetRef ref) async {
+  Future<void> _printPaperReceipt(
+    BuildContext context,
+    WidgetRef ref,
+    Invoice invoice,
+  ) async {
     try {
-      final (_, business, customer) = await _pdfData(ref);
+      final (_, business, customer) = await _pdfData(ref, invoice);
       final bytes = await ref
           .read(pdfInvoiceServiceProvider)
           .generatePaperReceiptPdf(
@@ -9043,9 +9141,13 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
     }
   }
 
-  Future<void> _sharePaperReceipt(BuildContext context, WidgetRef ref) async {
+  Future<void> _sharePaperReceipt(
+    BuildContext context,
+    WidgetRef ref,
+    Invoice invoice,
+  ) async {
     try {
-      final (_, business, customer) = await _pdfData(ref);
+      final (_, business, customer) = await _pdfData(ref, invoice);
       final bytes = await ref
           .read(pdfInvoiceServiceProvider)
           .generatePaperReceiptPdf(
@@ -9220,7 +9322,10 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
         .download(path);
   }
 
-  Future<(Uint8List, BusinessesData, Customer)> _pdfData(WidgetRef ref) async {
+  Future<(Uint8List, BusinessesData, Customer)> _pdfData(
+    WidgetRef ref,
+    Invoice invoice,
+  ) async {
     final database = ref.read(databaseProvider);
     final business = await (database.select(
       database.businesses,
@@ -9247,7 +9352,11 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
     return (bytes, business, customer);
   }
 
-  Future<void> _confirmVoid(BuildContext context, WidgetRef ref) async {
+  Future<void> _confirmVoid(
+    BuildContext context,
+    WidgetRef ref,
+    Invoice invoice,
+  ) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -9275,6 +9384,7 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
       await ref
           .read(invoiceRepositoryProvider)
           .voidInvoice(businessId: businessId, invoiceId: invoice.id);
+      await ref.read(notificationServiceProvider).reconcileAllReminders();
       if (context.mounted) Navigator.pop(context);
     } catch (error) {
       if (context.mounted) {
@@ -9551,7 +9661,7 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
                       borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                  onPressed: () => _preview(context, ref),
+                  onPressed: () => _preview(context, ref, invoice),
                   icon: const Icon(Icons.picture_as_pdf_outlined, size: 20),
                   label: Text(
                     _tr(context, 'PDF / Preview'),
@@ -9569,7 +9679,7 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
                       borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                  onPressed: () => _share(context, ref),
+                  onPressed: () => _share(context, ref, invoice),
                   icon: const Icon(Icons.share_outlined, size: 20),
                   label: Text(
                     _tr(context, 'Share Invoice'),
@@ -9589,7 +9699,7 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
                         borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                    onPressed: () => _printPaperReceipt(context, ref),
+                    onPressed: () => _printPaperReceipt(context, ref, invoice),
                     icon: const Icon(Icons.print_outlined, size: 20),
                     label: Text(
                       _tr(context, 'Print Paper Receipt'),
@@ -9607,7 +9717,7 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
                         borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                    onPressed: () => _sharePaperReceipt(context, ref),
+                    onPressed: () => _sharePaperReceipt(context, ref, invoice),
                     icon: const Icon(Icons.receipt_long_outlined, size: 20),
                     label: Text(
                       _tr(context, 'Share Paper Receipt'),
@@ -9658,7 +9768,7 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
                         borderRadius: BorderRadius.circular(10),
                       ),
                     ),
-                    onPressed: () => _confirmVoid(context, ref),
+                    onPressed: () => _confirmVoid(context, ref, invoice),
                     icon: const Icon(Icons.block_outlined, size: 20),
                     label: Text(
                       _tr(context, 'Void Invoice'),
@@ -10388,9 +10498,9 @@ class _EditInvoiceDetailsSheetState
     final grandTotalPaise = (subtotalPaise - discountPaise + interestPaise)
         .clamp(0, 1 << 62);
     return PopScope(
-      canPop: !_isDirty || saving,
+      canPop: !_isDirty && !saving,
       onPopInvokedWithResult: (didPop, result) async {
-        if (didPop) return;
+        if (didPop || saving) return;
         final discard = await _showDiscardChangesDialog(context);
         if (discard && context.mounted) {
           Navigator.pop(context);
@@ -10996,9 +11106,9 @@ class _EditCustomerSheetState extends ConsumerState<_EditCustomerSheet> {
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: !_isDirty || _saving,
+      canPop: !_isDirty && !_saving,
       onPopInvokedWithResult: (didPop, result) async {
-        if (didPop) return;
+        if (didPop || _saving) return;
         final discard = await _showDiscardChangesDialog(context);
         if (discard && context.mounted) {
           Navigator.pop(context);
@@ -11358,9 +11468,9 @@ class _RecordPaymentSheetState extends ConsumerState<_RecordPaymentSheet> {
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: !_isDirty || _saving,
+      canPop: !_isDirty && !_saving,
       onPopInvokedWithResult: (didPop, result) async {
-        if (didPop) return;
+        if (didPop || _saving) return;
         final discard = await _showDiscardChangesDialog(context);
         if (discard && context.mounted) {
           Navigator.pop(context);
@@ -11740,9 +11850,9 @@ class _CreateInvoiceSheetState extends ConsumerState<_CreateInvoiceSheet> {
     final grandTotalPaise = (subtotalPaise - discountPaise + interestPaise)
         .clamp(0, 1 << 62);
     return PopScope(
-      canPop: !_isDirty || _saving,
+      canPop: !_isDirty && !_saving,
       onPopInvokedWithResult: (didPop, result) async {
-        if (didPop) return;
+        if (didPop || _saving) return;
         final discard = await _showDiscardChangesDialog(context);
         if (discard && context.mounted) {
           Navigator.pop(context);
@@ -12686,9 +12796,6 @@ class _AddCustomerSheetState extends ConsumerState<_AddCustomerSheet> {
       _phoneValid = false;
     });
 
-    // Smooth 1.2s verification animation inside input field
-    await Future.delayed(const Duration(milliseconds: 1200));
-
     final normalized = ContactService.normalizePhone(_phone.text);
     if (!RegExp(r'^[0-9]{7,15}$').hasMatch(normalized)) {
       if (mounted) {
@@ -12767,9 +12874,9 @@ class _AddCustomerSheetState extends ConsumerState<_AddCustomerSheet> {
     final theme = Theme.of(context);
 
     return PopScope(
-      canPop: !_isDirty || _saving || _verifyingPhone || _pickingContact,
+      canPop: !_isDirty && !_saving && !_verifyingPhone && !_pickingContact,
       onPopInvokedWithResult: (didPop, result) async {
-        if (didPop) return;
+        if (didPop || _saving || _verifyingPhone || _pickingContact) return;
         final discard = await _showDiscardChangesDialog(context);
         if (discard && context.mounted) {
           Navigator.pop(context);
@@ -12999,14 +13106,16 @@ String? _phoneValidator(String? value) {
 }
 
 String? _amountValidator(String? value) {
-  if (value == null || !RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(value.trim())) {
+  if (value == null ||
+      !RegExp(r'^\d{1,12}(\.\d{1,2})?$').hasMatch(value.trim())) {
     return 'Enter a valid amount, such as 125 or 125.50.';
   }
   return _parseRupees(value) > 0 ? null : 'Amount must be greater than zero.';
 }
 
 String? _nonNegativeAmountValidator(String? value) {
-  if (value == null || !RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(value.trim())) {
+  if (value == null ||
+      !RegExp(r'^\d{1,12}(\.\d{1,2})?$').hasMatch(value.trim())) {
     return 'Enter a valid amount, such as 0 or 125.50.';
   }
   return _parseRupees(value) >= 0 ? null : 'Amount cannot be negative.';
@@ -13019,7 +13128,7 @@ String? _optionalNonNegativeAmountValidator(String? value) =>
 
 String? _quantityValidator(String? value) {
   if (value == null ||
-      !RegExp(r'^\d+(\.\d{1,3})?$').hasMatch(value.trim()) ||
+      !RegExp(r'^\d{1,9}(\.\d{1,3})?$').hasMatch(value.trim()) ||
       _parseQuantityMilliunits(value) <= 0) {
     return 'Enter a quantity greater than zero.';
   }
@@ -13027,9 +13136,13 @@ String? _quantityValidator(String? value) {
 }
 
 int _parseRupees(String value) {
-  final parts = value.trim().split('.');
-  final rupees = int.parse(parts.first);
-  final paise = parts.length == 1 ? 0 : int.parse(parts[1].padRight(2, '0'));
+  final trimmed = value.trim();
+  if (!RegExp(r'^\d{1,12}(\.\d{1,2})?$').hasMatch(trimmed)) return 0;
+  final parts = trimmed.split('.');
+  final rupees = int.tryParse(parts.first) ?? 0;
+  final paise = parts.length == 1
+      ? 0
+      : (int.tryParse(parts[1].padRight(2, '0')) ?? 0);
   return rupees * 100 + paise;
 }
 
@@ -13037,7 +13150,7 @@ int _parseOptionalRupees(String value) =>
     value.trim().isEmpty ? 0 : _parseRupees(value);
 
 int _tryParseRupees(String value) {
-  if (!RegExp(r'^\d+(\.\d{1,2})?$').hasMatch(value.trim())) return 0;
+  if (!RegExp(r'^\d{1,12}(\.\d{1,2})?$').hasMatch(value.trim())) return 0;
   return _parseRupees(value);
 }
 

@@ -322,6 +322,145 @@ class SyncWorker {
     final allPaperReceipts = _snapshotRows(snapshot, 'paper_receipts');
     if (businesses.isEmpty) return;
 
+    String? getVal(Map<String, dynamic> r, String sKey, String cKey) {
+      final v = r[sKey] ?? r[cKey];
+      return v?.toString();
+    }
+
+    int getInt(
+      Map<String, dynamic> r,
+      String sKey,
+      String cKey, [
+      int def = 0,
+    ]) {
+      final v = r[sKey] ?? r[cKey];
+      if (v is int) return v;
+      if (v is num) return v.toInt();
+      if (v is String) return int.tryParse(v) ?? def;
+      return def;
+    }
+
+    DateTime getDate(Map<String, dynamic> r, String sKey, String cKey) {
+      final v = r[sKey] ?? r[cKey];
+      if (v is String && v.isNotEmpty) {
+        try {
+          return DateTime.parse(v).toUtc();
+        } catch (_) {}
+      }
+      return now;
+    }
+
+    DateTime? getDateOpt(Map<String, dynamic> r, String sKey, String cKey) {
+      final v = r[sKey] ?? r[cKey];
+      if (v is String && v.isNotEmpty) {
+        try {
+          return DateTime.parse(v).toUtc();
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    Future<bool> hasPendingOperation({
+      required String entityType,
+      required String entityId,
+    }) async {
+      final rows = await (_database.select(_database.syncOperations)..where(
+            (op) =>
+                op.entityType.equals(entityType) &
+                op.entityId.equals(entityId) &
+                op.status.isNotValue('synced'),
+          ))
+          .get();
+      return rows.isNotEmpty;
+    }
+
+    // Pre-download remote business assets, invoice receipts, and paper receipts
+    // outside the SQLite transaction so network latency never blocks the database.
+    final restoredLogos = <String, String?>{};
+    final restoredQrs = <String, String?>{};
+    for (final row in businesses) {
+      final bId = getVal(row, 'id', 'id');
+      if (bId == null) continue;
+      final existing = await (_database.select(
+        _database.businesses,
+      )..where((b) => b.id.equals(bId))).getSingleOrNull();
+      final cloudUpdatedAt = getDate(row, 'updated_at', 'updatedAt');
+      final assetRefreshNeeded =
+          existing == null || cloudUpdatedAt.isAfter(existing.updatedAt);
+      restoredLogos[bId] = await _restoreBusinessAsset(
+        getVal(row, 'logo_image', 'logoImage'),
+        user.id,
+        bId,
+        'logo',
+        forceRefresh: assetRefreshNeeded,
+      );
+      restoredQrs[bId] = await _restoreBusinessAsset(
+        getVal(row, 'payment_qr_image', 'paymentQrImage'),
+        user.id,
+        bId,
+        'qr',
+        forceRefresh: assetRefreshNeeded,
+      );
+    }
+
+    final restoredInvoiceReceipts = <String, String?>{};
+    for (final row in allInvoices) {
+      final invId = getVal(row, 'id', 'id');
+      if (invId == null) continue;
+      final rawNotes = getVal(row, 'notes', 'notes');
+      String? parsedReceipt = getVal(
+        row,
+        'paper_receipt_image',
+        'paperReceiptImage',
+      );
+      if (rawNotes != null && rawNotes.contains('---ONEBILL_RECEIPT_IMAGE---')) {
+        final parts = rawNotes.split('---ONEBILL_RECEIPT_IMAGE---');
+        parsedReceipt = parts.length > 1 && parts[1].trim().isNotEmpty
+            ? parts[1].trim()
+            : parsedReceipt;
+      }
+      final existingInvoice = await (_database.select(
+        _database.invoices,
+      )..where((i) => i.id.equals(invId))).getSingleOrNull();
+      final cloudUpdatedAt = getDate(row, 'updated_at', 'updatedAt');
+      final refreshNeeded =
+          existingInvoice == null || cloudUpdatedAt.isAfter(existingInvoice.updatedAt);
+      restoredInvoiceReceipts[invId] = await _restoreInvoiceReceiptImage(
+        parsedReceipt,
+        invId,
+        forceRefresh: refreshNeeded,
+      );
+    }
+
+    final receiptDirectory = Directory(
+      '${(await getApplicationDocumentsDirectory()).path}/receipts',
+    );
+    await receiptDirectory.create(recursive: true);
+    for (final row in allPaperReceipts) {
+      final receiptId = getVal(row, 'id', 'id');
+      final storagePath = getVal(row, 'image_url', 'imageUrl');
+      if (receiptId != null && storagePath != null && storagePath.isNotEmpty) {
+        final localPath = '${receiptDirectory.path}/$receiptId.jpg';
+        final file = File(localPath);
+        final existing = await (_database.select(
+          _database.paperReceipts,
+        )..where((r) => r.id.equals(receiptId))).getSingleOrNull();
+        final cloudUpdatedAt = getDate(row, 'updated_at', 'updatedAt');
+        final refreshNeeded =
+            existing == null ||
+            cloudUpdatedAt.isAfter(existing.updatedAt) ||
+            !await file.exists();
+        if (refreshNeeded) {
+          try {
+            final bytes = await _client.storage
+                .from('paper-receipts')
+                .download(storagePath);
+            await file.writeAsBytes(bytes, flush: true);
+          } catch (_) {}
+        }
+      }
+    }
+
     await _database.customStatement('PRAGMA foreign_keys = OFF;');
     try {
       await _database.transaction(() async {
@@ -336,59 +475,6 @@ class SyncWorker {
                 updatedAt: now,
               ),
             );
-
-        String? getVal(Map<String, dynamic> r, String sKey, String cKey) {
-          final v = r[sKey] ?? r[cKey];
-          return v?.toString();
-        }
-
-        int getInt(
-          Map<String, dynamic> r,
-          String sKey,
-          String cKey, [
-          int def = 0,
-        ]) {
-          final v = r[sKey] ?? r[cKey];
-          if (v is int) return v;
-          if (v is num) return v.toInt();
-          if (v is String) return int.tryParse(v) ?? def;
-          return def;
-        }
-
-        DateTime getDate(Map<String, dynamic> r, String sKey, String cKey) {
-          final v = r[sKey] ?? r[cKey];
-          if (v is String && v.isNotEmpty) {
-            try {
-              return DateTime.parse(v).toUtc();
-            } catch (_) {}
-          }
-          return now;
-        }
-
-        DateTime? getDateOpt(Map<String, dynamic> r, String sKey, String cKey) {
-          final v = r[sKey] ?? r[cKey];
-          if (v is String && v.isNotEmpty) {
-            try {
-              return DateTime.parse(v).toUtc();
-            } catch (_) {}
-          }
-          return null;
-        }
-
-        Future<bool> hasPendingOperation({
-          required String entityType,
-          required String entityId,
-        }) async {
-          final rows =
-              await (_database.select(_database.syncOperations)..where(
-                    (op) =>
-                        op.entityType.equals(entityType) &
-                        op.entityId.equals(entityId) &
-                        op.status.isNotValue('synced'),
-                  ))
-                  .get();
-          return rows.isNotEmpty;
-        }
 
         for (final row in businesses) {
           final bId = getVal(row, 'id', 'id');
@@ -416,7 +502,8 @@ class SyncWorker {
                         (op) =>
                             op.entityId.equals(bId) &
                             op.entityType.equals('business') &
-                            (op.operationType.equals('BusinessUpdated') |
+                            (op.operationType.equals('BusinessCreated') |
+                                op.operationType.equals('BusinessUpdated') |
                                 op.operationType.equals(
                                   'BusinessProfileUpdated',
                                 )) &
@@ -425,7 +512,6 @@ class SyncWorker {
                       .getSingleOrNull() !=
                   null;
           if (pendingProfileUpdate) continue;
-
           final cloudDeletedAt = getDateOpt(row, 'deleted_at', 'deletedAt');
           final isLocallyDeleted =
               existing?.deletedAt != null || pendingDelete != null;
@@ -461,22 +547,8 @@ class SyncWorker {
                   termsAndConditions: Value(
                     getVal(row, 'terms_and_conditions', 'termsAndConditions'),
                   ),
-                  logoImage: Value(
-                    await _restoreBusinessAsset(
-                      getVal(row, 'logo_image', 'logoImage'),
-                      user.id,
-                      bId,
-                      'logo',
-                    ),
-                  ),
-                  paymentQrImage: Value(
-                    await _restoreBusinessAsset(
-                      getVal(row, 'payment_qr_image', 'paymentQrImage'),
-                      user.id,
-                      bId,
-                      'qr',
-                    ),
-                  ),
+                  logoImage: Value(restoredLogos[bId]),
+                  paymentQrImage: Value(restoredQrs[bId]),
                   preferredLanguage: Value(langToUse),
                   createdAt: getDate(row, 'created_at', 'createdAt'),
                   updatedAt: getDate(row, 'updated_at', 'updatedAt'),
@@ -536,6 +608,12 @@ class SyncWorker {
           for (final row in customers) {
             final cId = getVal(row, 'id', 'id');
             if (cId == null) continue;
+            if (await hasPendingOperation(
+              entityType: 'customer',
+              entityId: cId,
+            )) {
+              continue;
+            }
             await _database
                 .into(_database.customers)
                 .insertOnConflictUpdate(
@@ -596,10 +674,8 @@ class SyncWorker {
                 parsedReceipt ??= parts[1].trim();
               }
             }
-            parsedReceipt = await _restoreInvoiceReceiptImage(
-              parsedReceipt,
-              invId,
-            );
+            parsedReceipt =
+                restoredInvoiceReceipts[invId] ?? parsedReceipt;
             await _database
                 .into(_database.invoices)
                 .insertOnConflictUpdate(
@@ -709,6 +785,12 @@ class SyncWorker {
             final pId = getVal(row, 'id', 'id');
             final invId = getVal(row, 'invoice_id', 'invoiceId');
             if (pId == null || invId == null || invId.trim().isEmpty) continue;
+            if (await hasPendingOperation(
+              entityType: 'payment',
+              entityId: pId,
+            )) {
+              continue;
+            }
             await _database
                 .into(_database.payments)
                 .insertOnConflictUpdate(
@@ -769,6 +851,12 @@ class SyncWorker {
           for (final row in income) {
             final incId = getVal(row, 'id', 'id');
             if (incId == null) continue;
+            if (await hasPendingOperation(
+              entityType: 'income',
+              entityId: incId,
+            )) {
+              continue;
+            }
             await _database
                 .into(_database.incomeEntries)
                 .insertOnConflictUpdate(
@@ -794,6 +882,12 @@ class SyncWorker {
           for (final row in expenses) {
             final expId = getVal(row, 'id', 'id');
             if (expId == null) continue;
+            if (await hasPendingOperation(
+              entityType: 'expense',
+              entityId: expId,
+            )) {
+              continue;
+            }
             await _database
                 .into(_database.expenses)
                 .insertOnConflictUpdate(
@@ -849,17 +943,6 @@ class SyncWorker {
             if (pendingDelete != null || existing?.deletedAt != null) continue;
             final storagePath = getVal(row, 'image_url', 'imageUrl');
             final localPath = '${receiptDirectory.path}/$receiptId.jpg';
-            if (storagePath != null && storagePath.isNotEmpty) {
-              try {
-                final bytes = await _client.storage
-                    .from('paper-receipts')
-                    .download(storagePath);
-                await File(localPath).writeAsBytes(bytes, flush: true);
-              } catch (_) {
-                // Keep metadata and any existing local image if the network
-                // is temporarily unavailable; the next restore can retry.
-              }
-            }
             await _database
                 .into(_database.paperReceipts)
                 .insertOnConflictUpdate(
@@ -1096,7 +1179,11 @@ class SyncWorker {
               if (_isAlreadyApplied(operation.operationType, reason)) {
                 await _markSynced(operation.id);
               } else {
-                await _markFailed(operation.id, reason, permanent: true);
+                await _markFailed(
+                  operation.id,
+                  reason,
+                  permanent: !_isTransientFailureReason(reason),
+                );
               }
             }
           }
@@ -1126,7 +1213,11 @@ class SyncWorker {
                   if (_isAlreadyApplied(operation.operationType, reason)) {
                     await _markSynced(operation.id);
                   } else {
-                    await _markFailed(operation.id, reason, permanent: true);
+                    await _markFailed(
+                      operation.id,
+                      reason,
+                      permanent: !_isTransientFailureReason(reason),
+                    );
                   }
                 }
               } catch (error) {
@@ -1190,7 +1281,6 @@ class SyncWorker {
         (operation) =>
             operation.status.isNotValue('pending') &
             operation.status.isNotValue('synced') &
-            operation.attemptCount.isSmallerThan(const Constant(10)) &
             (operation.lastAttemptAt.isNull() |
                 operation.lastAttemptAt.isSmallerThan(Variable(cutoff))),
       );
@@ -1200,11 +1290,14 @@ class SyncWorker {
     }
     final operations = await query.get();
     for (final operation in operations) {
-      // Older builds incorrectly marked network/storage failures as permanent
-      // while building an image payload. Recover those safely, but leave real
-      // validation, ownership, and unsupported-operation conflicts for review.
-      if (operation.status.startsWith('failed_permanent:') &&
-          !_isTransientFailureReason(operation.status)) {
+      // Non-transient errors (such as data constraint conflicts) are capped
+      // at 10 automatic retries so they do not hammer the server. Transient
+      // network/storage errors continue retrying whenever backoff expires.
+      final isTransient = _isTransientFailureReason(operation.status);
+      if (!force && !isTransient && operation.attemptCount >= 10) {
+        continue;
+      }
+      if (operation.status.startsWith('failed_permanent:') && !isTransient) {
         continue;
       }
       await (_database.update(
@@ -1446,6 +1539,11 @@ class SyncWorker {
         )..where((e) => e.id.equals(entityId))).getSingleOrNull();
         if (r != null) {
           final storagePath = await _uploadPaperReceiptImage(r);
+          if (r.remoteImageUrl != storagePath) {
+            await (database.update(database.paperReceipts)
+                  ..where((e) => e.id.equals(r.id)))
+                .write(PaperReceiptsCompanion(remoteImageUrl: Value(storagePath)));
+          }
           payload = {
             'id': r.id,
             'businessId': r.businessId,
@@ -1467,6 +1565,9 @@ class SyncWorker {
           payload = {
             'id': r.id,
             'businessId': r.businessId,
+            'customerId': r.customerId,
+            if (r.remoteImageUrl != null && r.remoteImageUrl!.isNotEmpty)
+              'storagePath': r.remoteImageUrl,
             'deletedAt': (r.deletedAt ?? DateTime.now().toUtc())
                 .toIso8601String(),
           };
@@ -1622,8 +1723,9 @@ class SyncWorker {
     String? storagePath,
     String userId,
     String businessId,
-    String assetType,
-  ) async {
+    String assetType, {
+    bool forceRefresh = false,
+  }) async {
     final value = storagePath?.trim();
     if (value == null || value.isEmpty) return null;
     if (!value.startsWith('$userId/')) return value;
@@ -1634,7 +1736,7 @@ class SyncWorker {
     final localFile = File(
       '${assetsDirectory.path}/remote_${assetType}_$businessId.jpg',
     );
-    if (await localFile.exists()) return localFile.path;
+    if (!forceRefresh && await localFile.exists()) return localFile.path;
     try {
       final bytes = await _client.storage
           .from('paper-receipts')
@@ -1642,8 +1744,9 @@ class SyncWorker {
       await localFile.writeAsBytes(bytes, flush: true);
       return localFile.path;
     } catch (_) {
-      // Keep the remote path so a later restore can retry the download.
-      return value;
+      // Keep any existing local image or the remote path so a later restore
+      // can retry the download without losing offline display.
+      return await localFile.exists() ? localFile.path : value;
     }
   }
 
@@ -1746,8 +1849,9 @@ class SyncWorker {
 
   Future<String?> _restoreInvoiceReceiptImage(
     String? storagePath,
-    String invoiceId,
-  ) async {
+    String invoiceId, {
+    bool forceRefresh = false,
+  }) async {
     final value = storagePath?.trim();
     if (value == null || value.isEmpty) return null;
     final user = _client.auth.currentUser;
@@ -1757,7 +1861,7 @@ class SyncWorker {
     final receiptsDirectory = Directory('${appDirectory.path}/receipts');
     await receiptsDirectory.create(recursive: true);
     final localFile = File('${receiptsDirectory.path}/receipt_$invoiceId.jpg');
-    if (await localFile.exists()) return localFile.path;
+    if (!forceRefresh && await localFile.exists()) return localFile.path;
     try {
       final bytes = await _client.storage
           .from('paper-receipts')
@@ -1765,9 +1869,8 @@ class SyncWorker {
       await localFile.writeAsBytes(bytes, flush: true);
       return localFile.path;
     } catch (_) {
-      // Keep the remote path in the row so a later restore can retry the
-      // download when connectivity/storage is available again.
-      return value;
+      // Keep any existing local image or remote path so a later restore can retry
+      return await localFile.exists() ? localFile.path : value;
     }
   }
 

@@ -115,21 +115,23 @@ class ExpenseRepository {
 
   Future<void> restore({required String businessId, required String id}) async {
     final now = DateTime.now().toUtc();
-    final count =
-        await (_db.update(_db.expenses)..where(
-              (e) =>
-                  e.id.equals(id) &
-                  e.businessId.equals(businessId) &
-                  e.deletedAt.isNotNull(),
-            ))
-            .write(
-              ExpensesCompanion(
-                deletedAt: const Value(null),
-                updatedAt: Value(now),
-              ),
-            );
-    if (count == 0) throw StateError('Deleted expense not found.');
-    await _queue(id, businessId, 'ExpenseUpdated', now);
+    await _db.transaction(() async {
+      final count =
+          await (_db.update(_db.expenses)..where(
+                (e) =>
+                    e.id.equals(id) &
+                    e.businessId.equals(businessId) &
+                    e.deletedAt.isNotNull(),
+              ))
+              .write(
+                ExpensesCompanion(
+                  deletedAt: const Value(null),
+                  updatedAt: Value(now),
+                ),
+              );
+      if (count == 0) throw StateError('Deleted expense not found.');
+      await _queue(id, businessId, 'ExpenseUpdated', now);
+    });
   }
 
   Future<void> _queue(

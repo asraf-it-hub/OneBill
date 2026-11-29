@@ -71,7 +71,7 @@ class InvoiceRepository {
   int balance(Invoice invoice) => total(invoice) - invoice.paidPaise;
 
   InvoicePaymentStatus status(Invoice invoice, {DateTime? now}) {
-    if (balance(invoice) == 0) return InvoicePaymentStatus.paid;
+    if (balance(invoice) <= 0) return InvoicePaymentStatus.paid;
     final today = (now ?? DateTime.now()).toLocal();
     final dueAt = invoice.dueAt?.toLocal();
     if (dueAt != null &&
@@ -404,11 +404,11 @@ class InvoiceRepository {
                     i.businessId.equals(businessId),
               ))
               .getSingle();
-      await _reconcileInvoicePaid(invoice, now);
+      final reconciledBefore = await _reconcileInvoicePaid(invoice, now);
       await (_database.update(_database.payments)
             ..where((p) => p.id.equals(paymentId)))
           .write(PaymentsCompanion(deletedAt: Value(now)));
-      await _reconcileInvoicePaid(invoice, now);
+      await _reconcileInvoicePaid(reconciledBefore, now);
       await _database
           .into(_database.syncOperations)
           .insert(
@@ -551,7 +551,10 @@ class InvoiceRepository {
     await _database.transaction(() async {
       final invoice =
           await (_database.select(_database.invoices)..where(
-                (i) => i.id.equals(invoiceId) & i.businessId.equals(businessId),
+                (i) =>
+                    i.id.equals(invoiceId) &
+                    i.businessId.equals(businessId) &
+                    i.deletedAt.isNull(),
               ))
               .getSingleOrNull();
       if (invoice == null) throw StateError('Invoice not found.');

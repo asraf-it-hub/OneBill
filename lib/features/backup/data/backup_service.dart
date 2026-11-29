@@ -108,6 +108,38 @@ class BackupService {
       });
     }
 
+    final invoiceBackups = <Map<String, Object?>>[];
+    for (final i in invoices) {
+      String? receiptImage = i.paperReceiptImage;
+      if (receiptImage != null && receiptImage.trim().isNotEmpty) {
+        final trimmed = receiptImage.trim();
+        if (!trimmed.startsWith('data:image/') && !trimmed.startsWith('http')) {
+          try {
+            final file = File(trimmed);
+            if (await file.exists()) {
+              receiptImage =
+                  'data:image/jpeg;base64,${base64Encode(await file.readAsBytes())}';
+            }
+          } catch (_) {}
+        }
+      }
+      invoiceBackups.add({
+        'id': i.id,
+        'customerId': i.customerId,
+        'invoiceNumber': i.invoiceNumber,
+        'issuedAt': dt(i.issuedAt),
+        'dueAt': dtOpt(i.dueAt),
+        'subtotalPaise': i.subtotalPaise,
+        'discountPaise': i.discountPaise,
+        'interestPaise': i.interestPaise,
+        'paidPaise': i.paidPaise,
+        'notes': i.notes,
+        'paperReceiptImage': receiptImage,
+        'createdAt': dt(i.createdAt),
+        'updatedAt': dt(i.updatedAt),
+      });
+    }
+
     return const JsonEncoder.withIndent('  ').convert({
       'app': 'OneBill',
       'format': 'onebill-backup-v2',
@@ -151,25 +183,7 @@ class BackupService {
             },
           )
           .toList(),
-      'invoices': invoices
-          .map(
-            (i) => {
-              'id': i.id,
-              'customerId': i.customerId,
-              'invoiceNumber': i.invoiceNumber,
-              'issuedAt': dt(i.issuedAt),
-              'dueAt': dtOpt(i.dueAt),
-              'subtotalPaise': i.subtotalPaise,
-              'discountPaise': i.discountPaise,
-              'interestPaise': i.interestPaise,
-              'paidPaise': i.paidPaise,
-              'notes': i.notes,
-              'paperReceiptImage': i.paperReceiptImage,
-              'createdAt': dt(i.createdAt),
-              'updatedAt': dt(i.updatedAt),
-            },
-          )
-          .toList(),
+      'invoices': invoiceBackups,
       'invoiceItems': invoiceItems
           .map(
             (it) => {
@@ -416,7 +430,8 @@ class BackupService {
         'invoices.interestPaise',
       );
       final paid = nonNegativeInt(map['paidPaise'] ?? 0, 'invoices.paidPaise');
-      if (discount > subtotal || paid > subtotal - discount + interest) {
+      if (discount > subtotal + interest ||
+          paid > subtotal - discount + interest) {
         throw const FormatException('Invoice totals are invalid in backup.');
       }
       requireId(map['customerId'], 'invoices.customerId');
@@ -530,11 +545,6 @@ class BackupService {
       // 1. Restore Customers
       for (final c in customers) {
         final originalId = (c['id'] as String?)?.trim() ?? '';
-        final effectiveId = _uuid.v4();
-        if (originalId.isNotEmpty) {
-          customerIdMap[originalId] = effectiveId;
-        }
-
         final name = (c['name'] as String?)?.trim() ?? 'Customer';
         final phone = (c['phone'] as String?)?.trim() ?? '';
         final email = (c['email'] as String?)?.trim();
@@ -543,6 +553,28 @@ class BackupService {
             DateTime.tryParse(c['createdAt'] as String? ?? '')?.toUtc() ?? now;
         final updatedAt =
             DateTime.tryParse(c['updatedAt'] as String? ?? '')?.toUtc() ?? now;
+
+        final existingById = originalId.isNotEmpty
+            ? await (_db.select(_db.customers)..where(
+                  (cust) =>
+                      cust.businessId.equals(targetBusinessId) &
+                      cust.id.equals(originalId),
+                )).getSingleOrNull()
+            : null;
+        final existingByPhone = phone.isNotEmpty
+            ? await (_db.select(_db.customers)..where(
+                  (cust) =>
+                      cust.businessId.equals(targetBusinessId) &
+                      cust.phone.equals(phone) &
+                      cust.deletedAt.isNull(),
+                )).getSingleOrNull()
+            : null;
+        final existing = existingById ?? existingByPhone;
+        final effectiveId =
+            existing?.id ?? (originalId.isNotEmpty ? originalId : _uuid.v4());
+        if (originalId.isNotEmpty) {
+          customerIdMap[originalId] = effectiveId;
+        }
 
         await _db
             .into(_db.customers)
@@ -559,30 +591,32 @@ class BackupService {
               ),
             );
 
-        await _db
-            .into(_db.syncOperations)
-            .insert(
-              SyncOperationsCompanion.insert(
-                id: _uuid.v4(),
-                businessId: Value(targetBusinessId),
-                entityType: 'customer',
-                entityId: effectiveId,
-                operationType: 'CustomerCreated',
-                payloadJson: jsonEncode({
-                  'customer': {
-                    'id': effectiveId,
-                    'businessId': targetBusinessId,
-                    'name': name,
-                    'phone': phone,
-                    'email': email,
-                    'notes': notes,
-                    'createdAt': createdAt.toIso8601String(),
-                    'updatedAt': updatedAt.toIso8601String(),
-                  },
-                }),
-                createdAt: now,
-              ),
-            );
+        if (existing == null) {
+          await _db
+              .into(_db.syncOperations)
+              .insert(
+                SyncOperationsCompanion.insert(
+                  id: _uuid.v4(),
+                  businessId: Value(targetBusinessId),
+                  entityType: 'customer',
+                  entityId: effectiveId,
+                  operationType: 'CustomerCreated',
+                  payloadJson: jsonEncode({
+                    'customer': {
+                      'id': effectiveId,
+                      'businessId': targetBusinessId,
+                      'name': name,
+                      'phone': phone,
+                      'email': email,
+                      'notes': notes,
+                      'createdAt': createdAt.toIso8601String(),
+                      'updatedAt': updatedAt.toIso8601String(),
+                    },
+                  }),
+                  createdAt: now,
+                ),
+              );
+        }
       }
 
       String? fallbackCustomerId;
@@ -618,6 +652,27 @@ class BackupService {
                 updatedAt: now,
               ),
             );
+        await _db
+            .into(_db.syncOperations)
+            .insert(
+              SyncOperationsCompanion.insert(
+                id: _uuid.v4(),
+                businessId: Value(targetBusinessId),
+                entityType: 'customer',
+                entityId: fallbackCustomerId!,
+                operationType: 'CustomerCreated',
+                payloadJson: jsonEncode({
+                  'id': fallbackCustomerId,
+                  'businessId': targetBusinessId,
+                  'name': 'Restored Customer',
+                  'phone': '',
+                  'createdAt': now.toIso8601String(),
+                  'updatedAt': now.toIso8601String(),
+                  'expectedVersion': 1,
+                }),
+                createdAt: now,
+              ),
+            );
         if (originalCustId.isNotEmpty) {
           customerIdMap[originalCustId] = fallbackCustomerId!;
         }
@@ -627,7 +682,26 @@ class BackupService {
       // 2. Restore Invoices
       for (final inv in invoices) {
         final originalId = (inv['id'] as String?)?.trim() ?? '';
-        final effectiveId = _uuid.v4();
+        final invoiceNumber =
+            (inv['invoiceNumber'] as String?)?.trim().isNotEmpty == true
+            ? (inv['invoiceNumber'] as String).trim()
+            : 'INV-${DateTime.now().millisecondsSinceEpoch}';
+
+        final existingById = originalId.isNotEmpty
+            ? await (_db.select(_db.invoices)..where(
+                  (i) =>
+                      i.businessId.equals(targetBusinessId) &
+                      i.id.equals(originalId),
+                )).getSingleOrNull()
+            : null;
+        final existingByNumber = await (_db.select(_db.invoices)..where(
+              (i) =>
+                  i.businessId.equals(targetBusinessId) &
+                  i.invoiceNumber.equals(invoiceNumber),
+            )).getSingleOrNull();
+        final existing = existingById ?? existingByNumber;
+        final effectiveId =
+            existing?.id ?? (originalId.isNotEmpty ? originalId : _uuid.v4());
         if (originalId.isNotEmpty) {
           invoiceIdMap[originalId] = effectiveId;
         }
@@ -635,10 +709,6 @@ class BackupService {
         final originalCustomerId = (inv['customerId'] as String?)?.trim() ?? '';
         final customerId = await ensureCustomerId(originalCustomerId);
 
-        final invoiceNumber =
-            (inv['invoiceNumber'] as String?)?.trim().isNotEmpty == true
-            ? (inv['invoiceNumber'] as String).trim()
-            : 'INV-${DateTime.now().millisecondsSinceEpoch}';
         final issuedAt =
             DateTime.tryParse(inv['issuedAt'] as String? ?? '')?.toUtc() ?? now;
         final dueAt = DateTime.tryParse(inv['dueAt'] as String? ?? '')?.toUtc();
@@ -648,6 +718,22 @@ class BackupService {
         final paid = (inv['paidPaise'] as num?)?.toInt() ?? 0;
         final notes = (inv['notes'] as String?)?.trim();
         final receipt = (inv['paperReceiptImage'] as String?)?.trim();
+        String? localReceiptPath = receipt;
+        if (receipt != null && receipt.isNotEmpty) {
+          if (receipt.startsWith('data:image/') || receipt.length > 500) {
+            try {
+              final appDirectory = await getApplicationDocumentsDirectory();
+              final receiptsDir = Directory('${appDirectory.path}/receipts');
+              await receiptsDir.create(recursive: true);
+              final base64Data =
+                  receipt.contains(',') ? receipt.split(',').last : receipt;
+              final bytes = base64Decode(base64Data);
+              final file = File('${receiptsDir.path}/receipt_$effectiveId.jpg');
+              await file.writeAsBytes(bytes, flush: true);
+              localReceiptPath = file.path;
+            } catch (_) {}
+          }
+        }
         final createdAt =
             DateTime.tryParse(inv['createdAt'] as String? ?? '')?.toUtc() ??
             now;
@@ -671,56 +757,58 @@ class BackupService {
                 paidPaise: Value(paid),
                 notes: Value(notes?.isEmpty == true ? null : notes),
                 paperReceiptImage: Value(
-                  receipt?.isEmpty == true ? null : receipt,
+                  localReceiptPath?.isEmpty == true ? null : localReceiptPath,
                 ),
                 createdAt: createdAt,
                 updatedAt: updatedAt,
               ),
             );
 
-        await _db
-            .into(_db.syncOperations)
-            .insert(
-              SyncOperationsCompanion.insert(
-                id: _uuid.v4(),
-                businessId: Value(targetBusinessId),
-                entityType: 'invoice',
-                entityId: effectiveId,
-                operationType: 'InvoiceCreated',
-                payloadJson: jsonEncode({
-                  'invoice': {
-                    'id': effectiveId,
-                    'businessId': targetBusinessId,
-                    'customerId': customerId,
-                    'invoiceNumber': invoiceNumber,
-                    'subtotalPaise': subtotal,
-                    'discountPaise': discount,
-                    'interestPaise': interest,
-                    'paidPaise': paid,
-                    'notes': notes,
-                    'issuedAt': issuedAt.toIso8601String(),
-                    'dueAt': dueAt?.toIso8601String(),
-                    'createdAt': createdAt.toIso8601String(),
-                    'updatedAt': updatedAt.toIso8601String(),
-                  },
-                  'items': invoiceItems
-                      .where((item) => item['invoiceId'] == originalId)
-                      .map(
-                        (item) => {
-                          'id': invoiceItemIdMap[item['id']] ?? _uuid.v4(),
-                          'invoiceId': effectiveId,
-                          'description': item['description'],
-                          'quantityMilliunits': item['quantityMilliunits'],
-                          'unitPricePaise': item['unitPricePaise'],
-                          'lineTotalPaise': item['lineTotalPaise'],
-                          'sortOrder': item['sortOrder'],
-                        },
-                      )
-                      .toList(),
-                }),
-                createdAt: now,
-              ),
-            );
+        if (existing == null) {
+          await _db
+              .into(_db.syncOperations)
+              .insert(
+                SyncOperationsCompanion.insert(
+                  id: _uuid.v4(),
+                  businessId: Value(targetBusinessId),
+                  entityType: 'invoice',
+                  entityId: effectiveId,
+                  operationType: 'InvoiceCreated',
+                  payloadJson: jsonEncode({
+                    'invoice': {
+                      'id': effectiveId,
+                      'businessId': targetBusinessId,
+                      'customerId': customerId,
+                      'invoiceNumber': invoiceNumber,
+                      'subtotalPaise': subtotal,
+                      'discountPaise': discount,
+                      'interestPaise': interest,
+                      'paidPaise': paid,
+                      'notes': notes,
+                      'issuedAt': issuedAt.toIso8601String(),
+                      'dueAt': dueAt?.toIso8601String(),
+                      'createdAt': createdAt.toIso8601String(),
+                      'updatedAt': updatedAt.toIso8601String(),
+                    },
+                    'items': invoiceItems
+                        .where((item) => item['invoiceId'] == originalId)
+                        .map(
+                          (item) => {
+                            'id': invoiceItemIdMap[item['id']] ?? _uuid.v4(),
+                            'invoiceId': effectiveId,
+                            'description': item['description'],
+                            'quantityMilliunits': item['quantityMilliunits'],
+                            'unitPricePaise': item['unitPricePaise'],
+                            'lineTotalPaise': item['lineTotalPaise'],
+                            'sortOrder': item['sortOrder'],
+                          },
+                        )
+                        .toList(),
+                  }),
+                  createdAt: now,
+                ),
+              );
+        }
       }
 
       // 3. Restore Invoice Items
@@ -737,7 +825,15 @@ class BackupService {
         if (!invoiceExists) continue;
 
         final originalItemId = (it['id'] as String?)?.trim() ?? '';
-        final itemId = invoiceItemIdMap[originalItemId] ?? _uuid.v4();
+        final existingItem = originalItemId.isNotEmpty
+            ? await (_db.select(_db.invoiceItems)
+                  ..where((item) => item.id.equals(originalItemId)))
+                .getSingleOrNull()
+            : null;
+        final itemId =
+            existingItem?.id ??
+            (invoiceItemIdMap[originalItemId] ??
+                (originalItemId.isNotEmpty ? originalItemId : _uuid.v4()));
         final description = (it['description'] as String?)?.trim() ?? 'Item';
         final quantity = (it['quantityMilliunits'] as num?)?.toInt() ?? 1000;
         final unitPrice = (it['unitPricePaise'] as num?)?.toInt() ?? 0;
@@ -774,7 +870,15 @@ class BackupService {
                 null);
         if (!invoiceExists) continue;
 
-        final paymentId = _uuid.v4();
+        final originalPaymentId = (p['id'] as String?)?.trim() ?? '';
+        final existingPayment = originalPaymentId.isNotEmpty
+            ? await (_db.select(_db.payments)
+                  ..where((pm) => pm.id.equals(originalPaymentId)))
+                .getSingleOrNull()
+            : null;
+        final paymentId =
+            existingPayment?.id ??
+            (originalPaymentId.isNotEmpty ? originalPaymentId : _uuid.v4());
         final amount = (p['amountPaise'] as num?)?.toInt() ?? 0;
         final method = (p['method'] as String?)?.trim() ?? 'Cash';
         final note = (p['note'] as String?)?.trim();
@@ -798,19 +902,21 @@ class BackupService {
               ),
             );
 
-        await _db
-            .into(_db.syncOperations)
-            .insert(
-              SyncOperationsCompanion.insert(
-                id: _uuid.v4(),
-                businessId: Value(targetBusinessId),
-                entityType: 'payment',
-                entityId: paymentId,
-                operationType: 'PaymentRecorded',
-                payloadJson: jsonEncode({'paymentId': paymentId}),
-                createdAt: now,
-              ),
-            );
+        if (existingPayment == null) {
+          await _db
+              .into(_db.syncOperations)
+              .insert(
+                SyncOperationsCompanion.insert(
+                  id: _uuid.v4(),
+                  businessId: Value(targetBusinessId),
+                  entityType: 'payment',
+                  entityId: paymentId,
+                  operationType: 'PaymentRecorded',
+                  payloadJson: jsonEncode({'paymentId': paymentId}),
+                  createdAt: now,
+                ),
+              );
+        }
       }
 
       // The payment rows are authoritative. Never carry a stale exported
@@ -835,9 +941,54 @@ class BackupService {
         );
       }
 
+      // Bump InvoiceSequences past any restored OB-XXXXXX invoice number so
+      // future invoices never collide with restored numbers.
+      final obPattern = RegExp(r'^OB-(\d+)$');
+      var maxRestoredSeq = 0;
+      for (final inv in invoices) {
+        final numStr = (inv['invoiceNumber'] as String?)?.trim() ?? '';
+        final match = obPattern.firstMatch(numStr);
+        if (match != null) {
+          final parsed = int.tryParse(match.group(1)!);
+          if (parsed != null && parsed > maxRestoredSeq) {
+            maxRestoredSeq = parsed;
+          }
+        }
+      }
+      if (maxRestoredSeq > 0) {
+        final existingSeq = await (_db.select(
+          _db.invoiceSequences,
+        )..where((s) => s.businessId.equals(targetBusinessId)))
+            .getSingleOrNull();
+        if (existingSeq == null) {
+          await _db.into(_db.invoiceSequences).insert(
+            InvoiceSequencesCompanion.insert(
+              businessId: targetBusinessId,
+              lastSequence: Value(maxRestoredSeq),
+            ),
+          );
+        } else if (maxRestoredSeq > existingSeq.lastSequence) {
+          await (_db.update(_db.invoiceSequences)
+                ..where((s) => s.businessId.equals(targetBusinessId)))
+              .write(InvoiceSequencesCompanion(
+                lastSequence: Value(maxRestoredSeq),
+              ));
+        }
+      }
+
       // 5. Restore Income Entries
       for (final inc in incomeEntries) {
-        final incomeId = _uuid.v4();
+        final originalIncomeId = (inc['id'] as String?)?.trim() ?? '';
+        final existingIncome = originalIncomeId.isNotEmpty
+            ? await (_db.select(_db.incomeEntries)
+                  ..where((e) =>
+                      e.id.equals(originalIncomeId) &
+                      e.businessId.equals(targetBusinessId)))
+                .getSingleOrNull()
+            : null;
+        final incomeId =
+            existingIncome?.id ??
+            (originalIncomeId.isNotEmpty ? originalIncomeId : _uuid.v4());
         final amount = (inc['amountPaise'] as num?)?.toInt() ?? 0;
         final description = (inc['description'] as String?)?.trim();
         final incomeDate =
@@ -866,24 +1017,36 @@ class BackupService {
               ),
             );
 
-        await _db
-            .into(_db.syncOperations)
-            .insert(
-              SyncOperationsCompanion.insert(
-                id: _uuid.v4(),
-                businessId: Value(targetBusinessId),
-                entityType: 'income',
-                entityId: incomeId,
-                operationType: 'IncomeCreated',
-                payloadJson: jsonEncode({'incomeId': incomeId}),
-                createdAt: now,
-              ),
-            );
+        if (existingIncome == null) {
+          await _db
+              .into(_db.syncOperations)
+              .insert(
+                SyncOperationsCompanion.insert(
+                  id: _uuid.v4(),
+                  businessId: Value(targetBusinessId),
+                  entityType: 'income',
+                  entityId: incomeId,
+                  operationType: 'IncomeCreated',
+                  payloadJson: jsonEncode({'incomeId': incomeId}),
+                  createdAt: now,
+                ),
+              );
+        }
       }
 
       // 6. Restore Expenses
       for (final exp in expenses) {
-        final expenseId = _uuid.v4();
+        final originalExpenseId = (exp['id'] as String?)?.trim() ?? '';
+        final existingExpense = originalExpenseId.isNotEmpty
+            ? await (_db.select(_db.expenses)
+                  ..where((e) =>
+                      e.id.equals(originalExpenseId) &
+                      e.businessId.equals(targetBusinessId)))
+                .getSingleOrNull()
+            : null;
+        final expenseId =
+            existingExpense?.id ??
+            (originalExpenseId.isNotEmpty ? originalExpenseId : _uuid.v4());
         final amount = (exp['amountPaise'] as num?)?.toInt() ?? 0;
         final category = (exp['category'] as String?)?.trim() ?? 'General';
         final description = (exp['description'] as String?)?.trim();
@@ -914,19 +1077,21 @@ class BackupService {
               ),
             );
 
-        await _db
-            .into(_db.syncOperations)
-            .insert(
-              SyncOperationsCompanion.insert(
-                id: _uuid.v4(),
-                businessId: Value(targetBusinessId),
-                entityType: 'expense',
-                entityId: expenseId,
-                operationType: 'ExpenseCreated',
-                payloadJson: jsonEncode({'expenseId': expenseId}),
-                createdAt: now,
-              ),
-            );
+        if (existingExpense == null) {
+          await _db
+              .into(_db.syncOperations)
+              .insert(
+                SyncOperationsCompanion.insert(
+                  id: _uuid.v4(),
+                  businessId: Value(targetBusinessId),
+                  entityType: 'expense',
+                  entityId: expenseId,
+                  operationType: 'ExpenseCreated',
+                  payloadJson: jsonEncode({'expenseId': expenseId}),
+                  createdAt: now,
+                ),
+              );
+        }
       }
 
       // 7. Restore paper receipt metadata and embedded image files.
@@ -938,10 +1103,18 @@ class BackupService {
         for (final receipt in paperReceipts) {
           final originalCustomerId =
               (receipt['customerId'] as String?)?.trim() ?? '';
-          final customerId =
-              customerIdMap[originalCustomerId] ?? originalCustomerId;
-          if (customerId.isEmpty) continue;
-          final receiptId = _uuid.v4();
+          final customerId = await ensureCustomerId(originalCustomerId);
+          final originalReceiptId = (receipt['id'] as String?)?.trim() ?? '';
+          final existingReceipt = originalReceiptId.isNotEmpty
+              ? await (_db.select(_db.paperReceipts)
+                    ..where((r) =>
+                        r.id.equals(originalReceiptId) &
+                        r.businessId.equals(targetBusinessId)))
+                  .getSingleOrNull()
+              : null;
+          final receiptId =
+              existingReceipt?.id ??
+              (originalReceiptId.isNotEmpty ? originalReceiptId : _uuid.v4());
           final imagePath = '${receiptDirectory.path}/$receiptId.jpg';
           final imageBase64 = (receipt['imageBase64'] as String?)?.trim();
           var imageAvailable = false;
@@ -965,7 +1138,7 @@ class BackupService {
               now;
           await _db
               .into(_db.paperReceipts)
-              .insert(
+              .insertOnConflictUpdate(
                 PaperReceiptsCompanion.insert(
                   id: receiptId,
                   businessId: targetBusinessId,
@@ -982,7 +1155,7 @@ class BackupService {
                   updatedAt: updatedAt,
                 ),
               );
-          if (imageAvailable) {
+          if (imageAvailable && existingReceipt == null) {
             await _db
                 .into(_db.syncOperations)
                 .insert(

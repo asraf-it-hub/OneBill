@@ -503,26 +503,45 @@ class BusinessRepository {
         'delete_business_permanently',
         params: {'p_business_id': businessId},
       );
-      // Storage is private and namespaced by user/business. The database RPC
-      // removes rows; remove the associated objects separately.
+      // Storage is private and namespaced by user/business. Recursively collect
+      // nested objects (e.g. profile/, invoices/, receipt subfolders) before
+      // removing them.
       try {
-        final prefix = '${user.id}/$businessId';
-        final entries = await Supabase.instance.client.storage
-            .from('paper-receipts')
-            .list(
-              path: prefix,
-              searchOptions: const SearchOptions(limit: 1000),
-            );
-        final paths = <String>[];
-        for (final entry in entries) {
-          if (entry.id != null) {
-            paths.add('$prefix/${entry.name}');
+        Future<List<String>> collectStoragePaths(String prefix) async {
+          final collected = <String>[];
+          var offset = 0;
+          const pageSize = 1000;
+          while (true) {
+            final entries = await Supabase.instance.client.storage
+                .from('paper-receipts')
+                .list(
+                  path: prefix,
+                  searchOptions: SearchOptions(limit: pageSize, offset: offset),
+                );
+            for (final entry in entries) {
+              if (entry.name.isEmpty) continue;
+              final childPath = '$prefix/${entry.name}';
+              if (entry.id != null) {
+                collected.add(childPath);
+              } else {
+                collected.addAll(await collectStoragePaths(childPath));
+              }
+            }
+            if (entries.length < pageSize) break;
+            offset += entries.length;
           }
+          return collected;
         }
-        if (paths.isNotEmpty) {
+
+        final paths = await collectStoragePaths('${user.id}/$businessId');
+        for (var i = 0; i < paths.length; i += 1000) {
+          final batch = paths.sublist(
+            i,
+            i + 1000 > paths.length ? paths.length : i + 1000,
+          );
           await Supabase.instance.client.storage
               .from('paper-receipts')
-              .remove(paths);
+              .remove(batch);
         }
       } catch (_) {
         // Database deletion is authoritative; orphaned storage is harmless
@@ -595,9 +614,32 @@ class BusinessRepository {
       await (_database.delete(
         _database.businesses,
       )..where((row) => row.id.equals(businessId))).go();
-      await (_database.delete(
+
+      // Reassign localSessions to another remaining business for this account
+      // (or clear activeBusinessId) instead of deleting the session row.
+      final now = DateTime.now().toUtc();
+      final remaining =
+          await (_database.select(_database.businesses)
+                ..where(
+                  (b) =>
+                      b.accountId.equals(business.accountId) &
+                      b.deletedAt.isNull(),
+                )
+                ..orderBy([(b) => OrderingTerm.asc(b.name)]))
+              .get();
+      final nextId = remaining.isNotEmpty ? remaining.first.id : null;
+      final nextLang = remaining.isNotEmpty
+          ? remaining.first.preferredLanguage
+          : null;
+      await (_database.update(
         _database.localSessions,
-      )..where((row) => row.activeBusinessId.equals(businessId))).go();
+      )..where((row) => row.activeBusinessId.equals(businessId))).write(
+        LocalSessionsCompanion(
+          activeBusinessId: Value(nextId),
+          localeCode: nextLang != null ? Value(nextLang) : const Value.absent(),
+          updatedAt: Value(now),
+        ),
+      );
     }));
 
     final appDir = await getApplicationDocumentsDirectory();
