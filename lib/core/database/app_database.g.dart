@@ -1602,6 +1602,17 @@ class $LocalSessionsTable extends LocalSessions
     requiredDuringInsert: false,
     defaultValue: const Constant('en'),
   );
+  static const VerificationMeta _lastSuccessfulSyncAtMeta =
+      const VerificationMeta('lastSuccessfulSyncAt');
+  @override
+  late final GeneratedColumn<DateTime> lastSuccessfulSyncAt =
+      GeneratedColumn<DateTime>(
+        'last_successful_sync_at',
+        aliasedName,
+        true,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: false,
+      );
   static const VerificationMeta _updatedAtMeta = const VerificationMeta(
     'updatedAt',
   );
@@ -1619,6 +1630,7 @@ class $LocalSessionsTable extends LocalSessions
     accountId,
     activeBusinessId,
     localeCode,
+    lastSuccessfulSyncAt,
     updatedAt,
   ];
   @override
@@ -1657,6 +1669,15 @@ class $LocalSessionsTable extends LocalSessions
         localeCode.isAcceptableOrUnknown(data['locale_code']!, _localeCodeMeta),
       );
     }
+    if (data.containsKey('last_successful_sync_at')) {
+      context.handle(
+        _lastSuccessfulSyncAtMeta,
+        lastSuccessfulSyncAt.isAcceptableOrUnknown(
+          data['last_successful_sync_at']!,
+          _lastSuccessfulSyncAtMeta,
+        ),
+      );
+    }
     if (data.containsKey('updated_at')) {
       context.handle(
         _updatedAtMeta,
@@ -1690,6 +1711,10 @@ class $LocalSessionsTable extends LocalSessions
         DriftSqlType.string,
         data['${effectivePrefix}locale_code'],
       )!,
+      lastSuccessfulSyncAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}last_successful_sync_at'],
+      ),
       updatedAt: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
         data['${effectivePrefix}updated_at'],
@@ -1708,12 +1733,14 @@ class LocalSession extends DataClass implements Insertable<LocalSession> {
   final String? accountId;
   final String? activeBusinessId;
   final String localeCode;
+  final DateTime? lastSuccessfulSyncAt;
   final DateTime updatedAt;
   const LocalSession({
     required this.id,
     this.accountId,
     this.activeBusinessId,
     required this.localeCode,
+    this.lastSuccessfulSyncAt,
     required this.updatedAt,
   });
   @override
@@ -1727,6 +1754,9 @@ class LocalSession extends DataClass implements Insertable<LocalSession> {
       map['active_business_id'] = Variable<String>(activeBusinessId);
     }
     map['locale_code'] = Variable<String>(localeCode);
+    if (!nullToAbsent || lastSuccessfulSyncAt != null) {
+      map['last_successful_sync_at'] = Variable<DateTime>(lastSuccessfulSyncAt);
+    }
     map['updated_at'] = Variable<DateTime>(updatedAt);
     return map;
   }
@@ -1741,6 +1771,9 @@ class LocalSession extends DataClass implements Insertable<LocalSession> {
           ? const Value.absent()
           : Value(activeBusinessId),
       localeCode: Value(localeCode),
+      lastSuccessfulSyncAt: lastSuccessfulSyncAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastSuccessfulSyncAt),
       updatedAt: Value(updatedAt),
     );
   }
@@ -1755,6 +1788,9 @@ class LocalSession extends DataClass implements Insertable<LocalSession> {
       accountId: serializer.fromJson<String?>(json['accountId']),
       activeBusinessId: serializer.fromJson<String?>(json['activeBusinessId']),
       localeCode: serializer.fromJson<String>(json['localeCode']),
+      lastSuccessfulSyncAt: serializer.fromJson<DateTime?>(
+        json['lastSuccessfulSyncAt'],
+      ),
       updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
     );
   }
@@ -1766,6 +1802,9 @@ class LocalSession extends DataClass implements Insertable<LocalSession> {
       'accountId': serializer.toJson<String?>(accountId),
       'activeBusinessId': serializer.toJson<String?>(activeBusinessId),
       'localeCode': serializer.toJson<String>(localeCode),
+      'lastSuccessfulSyncAt': serializer.toJson<DateTime?>(
+        lastSuccessfulSyncAt,
+      ),
       'updatedAt': serializer.toJson<DateTime>(updatedAt),
     };
   }
@@ -1775,6 +1814,7 @@ class LocalSession extends DataClass implements Insertable<LocalSession> {
     Value<String?> accountId = const Value.absent(),
     Value<String?> activeBusinessId = const Value.absent(),
     String? localeCode,
+    Value<DateTime?> lastSuccessfulSyncAt = const Value.absent(),
     DateTime? updatedAt,
   }) => LocalSession(
     id: id ?? this.id,
@@ -1783,6 +1823,9 @@ class LocalSession extends DataClass implements Insertable<LocalSession> {
         ? activeBusinessId.value
         : this.activeBusinessId,
     localeCode: localeCode ?? this.localeCode,
+    lastSuccessfulSyncAt: lastSuccessfulSyncAt.present
+        ? lastSuccessfulSyncAt.value
+        : this.lastSuccessfulSyncAt,
     updatedAt: updatedAt ?? this.updatedAt,
   );
   LocalSession copyWithCompanion(LocalSessionsCompanion data) {
@@ -1795,6 +1838,9 @@ class LocalSession extends DataClass implements Insertable<LocalSession> {
       localeCode: data.localeCode.present
           ? data.localeCode.value
           : this.localeCode,
+      lastSuccessfulSyncAt: data.lastSuccessfulSyncAt.present
+          ? data.lastSuccessfulSyncAt.value
+          : this.lastSuccessfulSyncAt,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
     );
   }
@@ -1806,14 +1852,21 @@ class LocalSession extends DataClass implements Insertable<LocalSession> {
           ..write('accountId: $accountId, ')
           ..write('activeBusinessId: $activeBusinessId, ')
           ..write('localeCode: $localeCode, ')
+          ..write('lastSuccessfulSyncAt: $lastSuccessfulSyncAt, ')
           ..write('updatedAt: $updatedAt')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(id, accountId, activeBusinessId, localeCode, updatedAt);
+  int get hashCode => Object.hash(
+    id,
+    accountId,
+    activeBusinessId,
+    localeCode,
+    lastSuccessfulSyncAt,
+    updatedAt,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1822,6 +1875,7 @@ class LocalSession extends DataClass implements Insertable<LocalSession> {
           other.accountId == this.accountId &&
           other.activeBusinessId == this.activeBusinessId &&
           other.localeCode == this.localeCode &&
+          other.lastSuccessfulSyncAt == this.lastSuccessfulSyncAt &&
           other.updatedAt == this.updatedAt);
 }
 
@@ -1830,12 +1884,14 @@ class LocalSessionsCompanion extends UpdateCompanion<LocalSession> {
   final Value<String?> accountId;
   final Value<String?> activeBusinessId;
   final Value<String> localeCode;
+  final Value<DateTime?> lastSuccessfulSyncAt;
   final Value<DateTime> updatedAt;
   const LocalSessionsCompanion({
     this.id = const Value.absent(),
     this.accountId = const Value.absent(),
     this.activeBusinessId = const Value.absent(),
     this.localeCode = const Value.absent(),
+    this.lastSuccessfulSyncAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
   });
   LocalSessionsCompanion.insert({
@@ -1843,6 +1899,7 @@ class LocalSessionsCompanion extends UpdateCompanion<LocalSession> {
     this.accountId = const Value.absent(),
     this.activeBusinessId = const Value.absent(),
     this.localeCode = const Value.absent(),
+    this.lastSuccessfulSyncAt = const Value.absent(),
     required DateTime updatedAt,
   }) : updatedAt = Value(updatedAt);
   static Insertable<LocalSession> custom({
@@ -1850,6 +1907,7 @@ class LocalSessionsCompanion extends UpdateCompanion<LocalSession> {
     Expression<String>? accountId,
     Expression<String>? activeBusinessId,
     Expression<String>? localeCode,
+    Expression<DateTime>? lastSuccessfulSyncAt,
     Expression<DateTime>? updatedAt,
   }) {
     return RawValuesInsertable({
@@ -1857,6 +1915,8 @@ class LocalSessionsCompanion extends UpdateCompanion<LocalSession> {
       if (accountId != null) 'account_id': accountId,
       if (activeBusinessId != null) 'active_business_id': activeBusinessId,
       if (localeCode != null) 'locale_code': localeCode,
+      if (lastSuccessfulSyncAt != null)
+        'last_successful_sync_at': lastSuccessfulSyncAt,
       if (updatedAt != null) 'updated_at': updatedAt,
     });
   }
@@ -1866,6 +1926,7 @@ class LocalSessionsCompanion extends UpdateCompanion<LocalSession> {
     Value<String?>? accountId,
     Value<String?>? activeBusinessId,
     Value<String>? localeCode,
+    Value<DateTime?>? lastSuccessfulSyncAt,
     Value<DateTime>? updatedAt,
   }) {
     return LocalSessionsCompanion(
@@ -1873,6 +1934,7 @@ class LocalSessionsCompanion extends UpdateCompanion<LocalSession> {
       accountId: accountId ?? this.accountId,
       activeBusinessId: activeBusinessId ?? this.activeBusinessId,
       localeCode: localeCode ?? this.localeCode,
+      lastSuccessfulSyncAt: lastSuccessfulSyncAt ?? this.lastSuccessfulSyncAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
   }
@@ -1892,6 +1954,11 @@ class LocalSessionsCompanion extends UpdateCompanion<LocalSession> {
     if (localeCode.present) {
       map['locale_code'] = Variable<String>(localeCode.value);
     }
+    if (lastSuccessfulSyncAt.present) {
+      map['last_successful_sync_at'] = Variable<DateTime>(
+        lastSuccessfulSyncAt.value,
+      );
+    }
     if (updatedAt.present) {
       map['updated_at'] = Variable<DateTime>(updatedAt.value);
     }
@@ -1905,6 +1972,7 @@ class LocalSessionsCompanion extends UpdateCompanion<LocalSession> {
           ..write('accountId: $accountId, ')
           ..write('activeBusinessId: $activeBusinessId, ')
           ..write('localeCode: $localeCode, ')
+          ..write('lastSuccessfulSyncAt: $lastSuccessfulSyncAt, ')
           ..write('updatedAt: $updatedAt')
           ..write(')'))
         .toString();
@@ -10344,6 +10412,7 @@ typedef $$LocalSessionsTableCreateCompanionBuilder =
       Value<String?> accountId,
       Value<String?> activeBusinessId,
       Value<String> localeCode,
+      Value<DateTime?> lastSuccessfulSyncAt,
       required DateTime updatedAt,
     });
 typedef $$LocalSessionsTableUpdateCompanionBuilder =
@@ -10352,6 +10421,7 @@ typedef $$LocalSessionsTableUpdateCompanionBuilder =
       Value<String?> accountId,
       Value<String?> activeBusinessId,
       Value<String> localeCode,
+      Value<DateTime?> lastSuccessfulSyncAt,
       Value<DateTime> updatedAt,
     });
 
@@ -10415,6 +10485,11 @@ class $$LocalSessionsTableFilterComposer
 
   ColumnFilters<String> get localeCode => $composableBuilder(
     column: $table.localeCode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get lastSuccessfulSyncAt => $composableBuilder(
+    column: $table.lastSuccessfulSyncAt,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -10489,6 +10564,11 @@ class $$LocalSessionsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<DateTime> get lastSuccessfulSyncAt => $composableBuilder(
+    column: $table.lastSuccessfulSyncAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
     column: $table.updatedAt,
     builder: (column) => ColumnOrderings(column),
@@ -10555,6 +10635,11 @@ class $$LocalSessionsTableAnnotationComposer
 
   GeneratedColumn<String> get localeCode => $composableBuilder(
     column: $table.localeCode,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get lastSuccessfulSyncAt => $composableBuilder(
+    column: $table.lastSuccessfulSyncAt,
     builder: (column) => column,
   );
 
@@ -10640,12 +10725,14 @@ class $$LocalSessionsTableTableManager
                 Value<String?> accountId = const Value.absent(),
                 Value<String?> activeBusinessId = const Value.absent(),
                 Value<String> localeCode = const Value.absent(),
+                Value<DateTime?> lastSuccessfulSyncAt = const Value.absent(),
                 Value<DateTime> updatedAt = const Value.absent(),
               }) => LocalSessionsCompanion(
                 id: id,
                 accountId: accountId,
                 activeBusinessId: activeBusinessId,
                 localeCode: localeCode,
+                lastSuccessfulSyncAt: lastSuccessfulSyncAt,
                 updatedAt: updatedAt,
               ),
           createCompanionCallback:
@@ -10654,12 +10741,14 @@ class $$LocalSessionsTableTableManager
                 Value<String?> accountId = const Value.absent(),
                 Value<String?> activeBusinessId = const Value.absent(),
                 Value<String> localeCode = const Value.absent(),
+                Value<DateTime?> lastSuccessfulSyncAt = const Value.absent(),
                 required DateTime updatedAt,
               }) => LocalSessionsCompanion.insert(
                 id: id,
                 accountId: accountId,
                 activeBusinessId: activeBusinessId,
                 localeCode: localeCode,
+                lastSuccessfulSyncAt: lastSuccessfulSyncAt,
                 updatedAt: updatedAt,
               ),
           withReferenceMapper: (p0) => p0

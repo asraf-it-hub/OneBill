@@ -13,6 +13,68 @@ String trLang(String key, String lang) {
 }
 
 final Map<String, Map<String, String>> appTranslations = {
+  'OneBill works offline first': {
+    'hi': 'वनबिल पहले ऑफलाइन काम करता है',
+    'te': 'వన్ బిల్ ముందుగా ఆఫ్‌లైన్‌లో పనిచేస్తుంది',
+  },
+  'Your work is saved on this phone immediately.': {
+    'hi': 'మీ పని వెంటనే ఈ ఫోన్‌లో సేవ్ అవుతుంది।',
+    'te': 'మీ పని వెంటనే ఈ ఫోన్‌లో సేవ్ అవుతుంది.',
+  },
+  'Sign in and connect to the internet to back up your data to the cloud.': {
+    'hi':
+        'మీ డేటాను క్లౌడ్‌లో బ్యాకప్ చేయడానికి సైన్ ఇన్ చేసి ఇంటర్నెట్‌కు కనెక్ట్ అవ్వండి।',
+    'te':
+        'మీ డేటాను క్లౌడ్‌లో బ్యాకప్ చేయడానికి సైన్ ఇన్ చేసి ఇంటర్నెట్‌కు కనెక్ట్ అవ్వండి.',
+  },
+  'Offline changes stay on this device and sync when you reconnect to the same account.': {
+    'hi':
+        'ऑफलाइन बदलाव इस डिवाइस पर रहते हैं और उसी खाते में दोबारा जुड़ने पर सिंक होते हैं।',
+    'te':
+        'ఆఫ్‌లైన్ మార్పులు ఈ పరికరంలో ఉంటాయి మరియు అదే ఖాతాకు మళ్లీ కనెక్ట్ అయినప్పుడు సమకాలీకరించబడతాయి.',
+  },
+  'Got it': {'hi': 'समझ गया', 'te': 'అర్థమైంది'},
+  'Backup privacy warning': {
+    'hi': 'बैकअप गोपनीयता चेतावनी',
+    'te': 'బ్యాకప్ గోప్యత హెచ్చరిక',
+  },
+  'This backup may contain customer contacts, invoices, payments, expenses, receipts, and business information. Store and share it securely.': {
+    'hi':
+        'इस बैकअप में ग्राहक संपर्क, चालान, भुगतान, खर्च, रसीदें और व्यवसाय की जानकारी हो सकती है। इसे सुरक्षित रखें और साझा करें।',
+    'te':
+        'ఈ బ్యాకప్‌లో కస్టమర్ సంప్రదింపు వివరాలు, ఇన్‌వాయిస్‌లు, చెల్లింపులు, ఖర్చులు, రసీదులు మరియు వ్యాపార సమాచారం ఉండవచ్చు. దీన్ని సురక్షితంగా నిల్వ చేసి పంచుకోండి.',
+  },
+  'Anyone with this file may be able to read its contents.': {
+    'hi': 'जिसके पास यह फ़ाइल होगी, वह इसकी सामग्री पढ़ सकता है।',
+    'te': 'ఈ ఫైల్ ఉన్న ఎవరైనా దాని విషయాలను చదవగలరు.',
+  },
+  'Continue': {'hi': 'जारी रखें', 'te': 'కొనసాగించండి'},
+  'Help & Diagnostics': {
+    'hi': 'सहायता और निदान',
+    'te': 'సహాయం మరియు డయాగ్నస్టిక్స్',
+  },
+  'App version': {'hi': 'ऐप संस्करण', 'te': 'యాప్ వెర్షన్'},
+  'Database version': {'hi': 'डेटाबेस संस्करण', 'te': 'డేటాబేస్ వెర్షన్'},
+  'Account ID': {'hi': 'खाता आईडी', 'te': 'ఖాతా ID'},
+  'Environment': {'hi': 'पर्यावरण', 'te': 'పర్యావరణం'},
+  'Last successful backup': {
+    'hi': 'अंतिम सफल बैकअप',
+    'te': 'చివరి విజయవంతమైన బ్యాకప్',
+  },
+  'Never completed': {'hi': 'अभी तक पूरा नहीं हुआ', 'te': 'ఇంకా పూర్తికాలేదు'},
+  'Pending changes': {'hi': 'लंबित बदलाव', 'te': 'పెండింగ్ మార్పులు'},
+  'Failed changes': {'hi': 'असफल बदलाव', 'te': 'విఫలమైన మార్పులు'},
+  'Permanent failures': {'hi': 'स्थायी विफलताएं', 'te': 'శాశ్వత వైఫల్యాలు'},
+  'Backup pending': {'hi': 'बैकअप लंबित', 'te': 'బ్యాకప్ పెండింగ్‌లో ఉంది'},
+  'Contact OneBill support': {
+    'hi': 'वनबिल सहायता से संपर्क करें',
+    'te': 'వన్ బిల్ మద్దతును సంప్రదించండి',
+  },
+  'Support email': {'hi': 'सहायता ईमेल', 'te': 'మద్దతు ఇమెయిల్'},
+  'View app, database, account, and sync details': {
+    'hi': 'ऐप, डेटाबेस, खाते और सिंक का विवरण देखें',
+    'te': 'యాప్, డేటాబేస్, ఖాతా మరియు సమకాలీకరణ వివరాలను చూడండి',
+  },
   // Income Localization
   'Track customer payments and manual owner entries.': {
     'hi': 'ग्राहक भुगतानों और स्वामी प्रविष्टियों को ट्रैक करें।',

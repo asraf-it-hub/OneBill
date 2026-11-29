@@ -330,7 +330,12 @@ class NotificationService {
 
       final prefs = await _repository.getPreferences();
       final dueAt = invoice.dueAt;
-      if (dueAt == null) return;
+      if (dueAt == null) {
+        // An invoice can be edited from having a due date to having none.
+        // Remove any reminders that were scheduled for the previous date.
+        await cancelInvoiceReminders(invoiceId);
+        return;
+      }
 
       final customer = await (_db.select(
         _db.customers,
@@ -665,69 +670,92 @@ class NotificationService {
             final currentSignature =
                 '${overdueInvoices.length}:$totalOverduePaise:$overdueIds';
 
-            if (settings.lastOverdueSignature != currentSignature) {
-              final overdueBizIds = overdueInvoices
-                  .map((i) => i.businessId)
-                  .toSet();
-              String bizPrefix = '';
-              String? primaryBizId;
-              if (overdueBizIds.length == 1) {
-                primaryBizId = overdueBizIds.first;
-                final b = await (_db.select(
-                  _db.businesses,
-                )..where((x) => x.id.equals(primaryBizId!))).getSingleOrNull();
-                if (b != null && b.name.trim().isNotEmpty) {
-                  bizPrefix = '${b.name.trim()} · ';
-                }
+            final overdueBizIds = overdueInvoices
+                .map((i) => i.businessId)
+                .toSet();
+            String bizPrefix = '';
+            String? primaryBizId;
+            if (overdueBizIds.length == 1) {
+              primaryBizId = overdueBizIds.first;
+              final b = await (_db.select(
+                _db.businesses,
+              )..where((x) => x.id.equals(primaryBizId!))).getSingleOrNull();
+              if (b != null && b.name.trim().isNotEmpty) {
+                bizPrefix = '${b.name.trim()} · ';
               }
-              final lang = await _getLanguageCode(primaryBizId);
-              final overdueCount = overdueInvoices.length;
-              final invoiceWord = overdueCount == 1
-                  ? trLang('invoice', lang)
-                  : trLang('invoices', lang);
-              final title =
-                  '$bizPrefix$overdueCount $invoiceWord ${trLang('overdue', lang)}';
-              final body =
-                  '${trLang('Total Due', lang)}: ${_rupees(totalOverduePaise)}';
-              final payload = jsonEncode({
-                'action': 'view_overdue',
-                'businessId': ?primaryBizId,
-              });
+            }
+            final lang = await _getLanguageCode(primaryBizId);
+            final overdueCount = overdueInvoices.length;
+            final invoiceWord = overdueCount == 1
+                ? trLang('invoice', lang)
+                : trLang('invoices', lang);
+            final title =
+                '$bizPrefix$overdueCount $invoiceWord ${trLang('overdue', lang)}';
+            final body =
+                '${trLang('Total Due', lang)}: ${_rupees(totalOverduePaise)}';
+            final payload = jsonEncode({
+              'action': 'view_overdue',
+              'businessId': ?primaryBizId,
+            });
 
-              await _plugin.show(
-                groupNotifId,
-                title,
-                body,
-                NotificationDetails(
-                  android: _buildAndroidDetails(
-                    channelId: NotificationChannels.reminders,
-                    channelName: 'Payment & Invoice Reminders',
-                    actions: [
-                      AndroidNotificationAction(
-                        NotificationActionKeys.viewInvoice,
-                        trLang('View Outstanding', lang),
-                        showsUserInterface: true,
-                      ),
-                    ],
-                  ),
+            // A grouped overdue alert is a daily digest, not an immediate
+            // response to creating an invoice. Schedule it for 9:00 AM and
+            // repeat daily so it does not stop merely because the app was
+            // not opened after one digest. The deterministic ID replaces the
+            // existing schedule when the overdue set or amount changes.
+            final now = DateTime.now();
+            var target = DateTime(now.year, now.month, now.day, 9);
+            if (!target.isAfter(now)) {
+              target = target.add(const Duration(days: 1));
+            }
+            await _plugin.zonedSchedule(
+              groupNotifId,
+              title,
+              body,
+              tz.TZDateTime.from(target, tz.local),
+              NotificationDetails(
+                android: _buildAndroidDetails(
+                  channelId: NotificationChannels.reminders,
+                  channelName: 'Payment & Invoice Reminders',
+                  actions: [
+                    AndroidNotificationAction(
+                      NotificationActionKeys.viewInvoice,
+                      trLang('View Outstanding', lang),
+                      showsUserInterface: true,
+                    ),
+                  ],
                 ),
-                payload: payload,
-              );
+              ),
+              androidScheduleMode: await _scheduleMode(),
+              uiLocalNotificationDateInterpretation:
+                  UILocalNotificationDateInterpretation.absoluteTime,
+              matchDateTimeComponents: DateTimeComponents.time,
+              payload: payload,
+            );
 
-              await _repository.addNotification(
-                id: 'grouped_overdue_invoices',
-                businessId: primaryBizId,
-                category: NotificationCategories.paymentOverdue,
-                title: title,
-                body: body,
-                entityType: 'overdue_summary',
-                payloadJson: payload,
-              );
+            await _repository.addNotification(
+              id: 'grouped_overdue_invoices',
+              businessId: primaryBizId,
+              category: NotificationCategories.paymentOverdue,
+              title: title,
+              body: body,
+              entityType: 'overdue_summary',
+              scheduledAt: target,
+              payloadJson: payload,
+            );
 
+            // Keep the signature as the current overdue-set marker for
+            // diagnostics and future deduplication. It no longer controls
+            // whether a notification is emitted immediately.
+            if (settings.lastOverdueSignature != currentSignature) {
               await _repository.updateSettings(
                 lastOverdueSignature: Value(currentSignature),
               );
             }
+          } else {
+            // Turning off the overdue category must also cancel a digest
+            // that was already scheduled before the setting changed.
+            await _clearGroupedOverdueSummary();
           }
         }
       } catch (error) {
@@ -1696,4 +1724,3 @@ class NotificationService {
     return '$sign₹${absolute ~/ 100}.${(absolute % 100).toString().padLeft(2, '0')}';
   }
 }
-

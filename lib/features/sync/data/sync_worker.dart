@@ -113,7 +113,10 @@ class SyncWorker {
     }
   }
 
-  Future<void> restoreAccount({String? expectedUserId}) async {
+  Future<void> restoreAccount({
+    String? expectedUserId,
+    bool cloudFetch = true,
+  }) async {
     final user = _client.auth.currentUser;
     if (user == null || (expectedUserId != null && user.id != expectedUserId)) {
       return;
@@ -206,6 +209,12 @@ class SyncWorker {
         unawaited(syncBusiness(business.id));
       }
     }
+
+    // A local workspace is enough to open the app immediately. The home screen
+    // performs a full restore in the background. This avoids making offline
+    // startup wait for the cloud timeout while still fetching cloud-only data
+    // when the device has no local workspace yet.
+    if (!cloudFetch && localBusinesses.isNotEmpty) return;
 
     // 2. Fetch cloud snapshot. Wrapped in try-catch so network RPC delays or timeouts
     // never block access to local data or force the user onto a creation screen.
@@ -965,6 +974,8 @@ class SyncWorker {
     if (ownedBusiness == null) return;
 
     _running = true;
+    var hadTransportFailure = false;
+    var hadCloudResponse = false;
     try {
       // Automatic sync honours retry back-off. Explicit retryFailedOperations
       // performs the force requeue before calling this method.
@@ -1048,6 +1059,7 @@ class SyncWorker {
         }
 
         if (edgeSucceeded && result != null) {
+          hadCloudResponse = true;
           final body = result.data is Map
               ? Map<String, dynamic>.from(result.data as Map)
               : <String, dynamic>{};
@@ -1104,6 +1116,7 @@ class SyncWorker {
                     'p_operation': opPayload,
                   },
                 );
+                hadCloudResponse = true;
                 if (rpcRes is Map && rpcRes['acknowledged'] == true) {
                   await _markSynced(operation.id);
                 } else {
@@ -1126,7 +1139,13 @@ class SyncWorker {
         // A network outage must end this pass. Pending rows are intentionally
         // left untouched and the periodic retry will try again later; without
         // this break the same batch can spin indefinitely while offline.
-        if (transportFailure) break;
+        if (transportFailure) {
+          hadTransportFailure = true;
+          break;
+        }
+      }
+      if (!hadTransportFailure && hadCloudResponse) {
+        await _markLastSuccessfulSync(userId);
       }
     } catch (error) {
       // Network outages, 503 errors, timeouts, or socket exceptions do NOT
@@ -1142,6 +1161,16 @@ class SyncWorker {
     if (businessId != null && businessId.isNotEmpty) {
       await syncBusiness(businessId);
     }
+  }
+
+  Future<void> _markLastSuccessfulSync(String accountId) async {
+    await (_database.update(
+      _database.localSessions,
+    )..where((session) => session.accountId.equals(accountId))).write(
+      LocalSessionsCompanion(
+        lastSuccessfulSyncAt: Value(DateTime.now().toUtc()),
+      ),
+    );
   }
 
   Future<void> _requeueTransientFailures({

@@ -49,6 +49,7 @@ class LocalSessions extends Table {
   TextColumn get activeBusinessId =>
       text().nullable().references(Businesses, #id)();
   TextColumn get localeCode => text().withDefault(const Constant('en'))();
+  DateTimeColumn get lastSuccessfulSyncAt => dateTime().nullable()();
   DateTimeColumn get updatedAt => dateTime()();
 }
 
@@ -240,7 +241,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'onebill'));
   AppDatabase.forTesting(super.executor);
   @override
-  int get schemaVersion => 16;
+  int get schemaVersion => 17;
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (m) async => m.createAll(),
@@ -316,6 +317,9 @@ class AppDatabase extends _$AppDatabase {
             'ALTER TABLE notification_settings DROP COLUMN quiet_hours_end',
           );
         } catch (_) {}
+      }
+      if (from < 17) {
+        await m.addColumn(localSessions, localSessions.lastSuccessfulSyncAt);
       }
     },
     beforeOpen: (details) async {

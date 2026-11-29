@@ -20,6 +20,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:intl/intl.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import '../core/config/app_environment.dart';
 import '../core/database/app_database.dart';
@@ -193,7 +195,9 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
 
     if (mounted) setState(() => _restoringUserId = userId);
     try {
-      await ref.read(syncWorkerProvider).restoreAccount(expectedUserId: userId);
+      await ref
+          .read(syncWorkerProvider)
+          .restoreAccount(expectedUserId: userId, cloudFetch: false);
       if (Supabase.instance.client.auth.currentUser?.id == userId) {
         ref.invalidate(sessionProvider);
         // The business/session language belongs to this account. Apply it
@@ -1346,7 +1350,7 @@ class _AuthScreenState extends ConsumerState<_AuthScreen> {
 
       // Restore account data from Supabase immediately on sign in
       try {
-        await ref.read(syncWorkerProvider).restoreAccount();
+        await ref.read(syncWorkerProvider).restoreAccount(cloudFetch: false);
       } catch (_) {}
 
       // Save credentials via Android Credential Manager & Autofill
@@ -2508,6 +2512,9 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
         }
       } catch (_) {}
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_maybeShowLocalFirstOnboarding());
+    });
     if (AppEnvironment.cloudConfigured) {
       _syncQueueSubscription = ref.listenManual<AsyncValue<SyncQueueStatus>>(
         syncQueueStatusProvider(widget.session.activeBusinessId!),
@@ -2533,6 +2540,49 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
         (_) => _syncNow(),
       );
     }
+  }
+
+  Future<void> _maybeShowLocalFirstOnboarding() async {
+    final accountId = widget.session.accountId;
+    if (!mounted || accountId == null || accountId.isEmpty) return;
+    final storage = FlutterSecureStorage();
+    final key = 'local_first_onboarding_seen_$accountId';
+    if (await storage.read(key: key) == '1' || !mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Text(_tr(ctx, 'OneBill works offline first')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(_tr(ctx, 'Your work is saved on this phone immediately.')),
+            const SizedBox(height: 12),
+            Text(
+              _tr(
+                ctx,
+                'Sign in and connect to the internet to back up your data to the cloud.',
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              _tr(
+                ctx,
+                'Offline changes stay on this device and sync when you reconnect to the same account.',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(_tr(ctx, 'Got it')),
+          ),
+        ],
+      ),
+    );
+    await storage.write(key: key, value: '1');
   }
 
   void _openOverdueSheet([String? businessId]) async {
@@ -6376,9 +6426,175 @@ String _syncOperationName(BuildContext context, String operationType) {
   return _tr(context, labels[operationType] ?? 'Business change');
 }
 
+class _DiagnosticsSheet extends ConsumerWidget {
+  const _DiagnosticsSheet({required this.accountId});
+  final String accountId;
+
+  Future<({LocalSession? session, int pending, int failed, int permanent})>
+  _load(WidgetRef ref) async {
+    final db = ref.read(databaseProvider);
+    final session =
+        await (db.select(db.localSessions)
+              ..where((row) => row.accountId.equals(accountId))
+              ..orderBy([(row) => OrderingTerm.desc(row.updatedAt)])
+              ..limit(1))
+            .getSingleOrNull();
+    final businesses = await (db.select(
+      db.businesses,
+    )..where((row) => row.accountId.equals(accountId))).get();
+    final businessIds = businesses.map((business) => business.id).toList();
+    if (businessIds.isEmpty) {
+      return (session: session, pending: 0, failed: 0, permanent: 0);
+    }
+    final operations = await (db.select(
+      db.syncOperations,
+    )..where((operation) => operation.businessId.isIn(businessIds))).get();
+    return (
+      session: session,
+      pending: operations.where((op) => op.status == 'pending').length,
+      failed: operations.where((op) => op.status.startsWith('failed:')).length,
+      permanent: operations
+          .where((op) => op.status.startsWith('failed_permanent:'))
+          .length,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
+        child: FutureBuilder<PackageInfo>(
+          future: PackageInfo.fromPlatform(),
+          builder: (context, packageSnapshot) {
+            final packageInfo = packageSnapshot.data;
+            return FutureBuilder<
+              ({LocalSession? session, int pending, int failed, int permanent})
+            >(
+              future: _load(ref),
+              builder: (context, dataSnapshot) {
+                final data = dataSnapshot.data;
+                final timestamp = data?.session?.lastSuccessfulSyncAt;
+                final formattedTime = timestamp == null
+                    ? _tr(context, 'Never completed')
+                    : DateFormat.yMMMd(
+                        Localizations.localeOf(context).toLanguageTag(),
+                      ).add_jm().format(timestamp.toLocal());
+                final host =
+                    Uri.tryParse(AppEnvironment.supabaseUrl)?.host ??
+                    AppEnvironment.supabaseUrl;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      _tr(context, 'Help & Diagnostics'),
+                      style: theme.textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 16),
+                    _diagnosticRow(
+                      context,
+                      _tr(context, 'App version'),
+                      packageInfo == null
+                          ? '1.0.0+12016'
+                          : '${packageInfo.version}+${packageInfo.buildNumber}',
+                    ),
+                    _diagnosticRow(
+                      context,
+                      _tr(context, 'Database version'),
+                      '17',
+                    ),
+                    _diagnosticRow(
+                      context,
+                      _tr(context, 'Account ID'),
+                      accountId,
+                    ),
+                    _diagnosticRow(context, _tr(context, 'Environment'), host),
+                    _diagnosticRow(
+                      context,
+                      _tr(context, 'Last successful backup'),
+                      formattedTime,
+                    ),
+                    _diagnosticRow(
+                      context,
+                      _tr(context, 'Pending changes'),
+                      '${data?.pending ?? 0}',
+                    ),
+                    _diagnosticRow(
+                      context,
+                      _tr(context, 'Failed changes'),
+                      '${data?.failed ?? 0}',
+                    ),
+                    _diagnosticRow(
+                      context,
+                      _tr(context, 'Permanent failures'),
+                      '${data?.permanent ?? 0}',
+                    ),
+                    const SizedBox(height: 16),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final uri = Uri(
+                          scheme: 'mailto',
+                          path: 'onebill.support@gmail.com',
+                          queryParameters: {
+                            'subject': 'OneBill support request',
+                            'body':
+                                'Account ID: $accountId\nApp: ${packageInfo?.version ?? '1.0.0'}',
+                          },
+                        );
+                        await launchUrl(uri);
+                      },
+                      icon: const Icon(Icons.email_outlined),
+                      label: Text(_tr(context, 'Contact OneBill support')),
+                    ),
+                  ],
+                );
+              },
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _diagnosticRow(BuildContext context, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: Text(label)),
+          const SizedBox(width: 16),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _SyncQueueSheet extends ConsumerWidget {
   const _SyncQueueSheet({required this.businessId});
   final String businessId;
+
+  Future<LocalSession?> _loadSession(WidgetRef ref) async {
+    final db = ref.read(databaseProvider);
+    final business = await (db.select(
+      db.businesses,
+    )..where((row) => row.id.equals(businessId))).getSingleOrNull();
+    if (business == null) return null;
+    return (db.select(db.localSessions)
+          ..where((row) => row.accountId.equals(business.accountId))
+          ..orderBy([(row) => OrderingTerm.desc(row.updatedAt)])
+          ..limit(1))
+        .getSingleOrNull();
+  }
 
   Future<void> _retry(BuildContext context, WidgetRef ref, String id) async {
     await (ref
@@ -6396,7 +6612,9 @@ class _SyncQueueSheet extends ConsumerWidget {
     await ref.read(syncWorkerProvider).syncBusiness(businessId);
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Sync operation queued for retry')),
+        SnackBar(
+          content: Text(_tr(context, 'Sync operation queued for retry')),
+        ),
       );
     }
   }
@@ -6426,6 +6644,25 @@ class _SyncQueueSheet extends ConsumerWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(_tr(context, 'Cloud backup status is shown below.')),
+                const SizedBox(height: 8),
+                FutureBuilder<LocalSession?>(
+                  future: _loadSession(ref),
+                  builder: (context, snapshot) {
+                    final timestamp = snapshot.data?.lastSuccessfulSyncAt;
+                    final formatted = timestamp == null
+                        ? _tr(context, 'Never completed')
+                        : DateFormat.yMMMd(
+                            Localizations.localeOf(context).toLanguageTag(),
+                          ).add_jm().format(timestamp.toLocal());
+                    final pending = items
+                        .where((op) => op.status == 'pending')
+                        .length;
+                    return Text(
+                      '${_tr(context, 'Last successful backup')}: $formatted${pending > 0 ? ' · ${_tr(context, 'Backup pending')}' : ''}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    );
+                  },
+                ),
                 const SizedBox(height: 16),
                 Expanded(
                   child: items.isEmpty
@@ -6769,6 +7006,27 @@ class _BusinessSettingsSheetState
   bool _saving = false;
 
   Future<void> _handleExportBackup(BuildContext context, WidgetRef ref) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(_tr(ctx, 'Backup privacy warning')),
+        content: Text(
+          '${_tr(ctx, 'This backup may contain customer contacts, invoices, payments, expenses, receipts, and business information. Store and share it securely.')}\n\n${_tr(ctx, 'Anyone with this file may be able to read its contents.')}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(_tr(ctx, 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(_tr(ctx, 'Continue')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -6873,6 +7131,11 @@ class _BusinessSettingsSheetState
                 ),
               ],
               const Divider(height: 24),
+              Text(
+                '${_tr(ctx, 'This backup may contain customer contacts, invoices, payments, expenses, receipts, and business information. Store and share it securely.')}\n\n${_tr(ctx, 'Anyone with this file may be able to read its contents.')}',
+                style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+              ),
+              const SizedBox(height: 12),
               Text('• ${validation.customersCount} ${_tr(ctx, 'Customers')}'),
               Text(
                 '• ${validation.invoicesCount} ${_tr(ctx, 'Invoices')} (${validation.invoiceItemsCount} ${_tr(ctx, 'items')})',
@@ -7497,6 +7760,36 @@ class _BusinessSettingsSheetState
                 onTap: () => _handleRestoreBackup(context, ref),
               ),
             ),
+            Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(
+                  color: theme.colorScheme.outlineVariant.withValues(
+                    alpha: 0.6,
+                  ),
+                ),
+              ),
+              child: ListTile(
+                leading: Icon(
+                  Icons.support_agent_outlined,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                title: Text(_tr(context, 'Help & Diagnostics')),
+                subtitle: Text(
+                  _tr(context, 'View app, database, account, and sync details'),
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () {
+                  showModalBottomSheet<void>(
+                    context: context,
+                    isScrollControlled: true,
+                    builder: (_) =>
+                        _DiagnosticsSheet(accountId: widget.business.accountId),
+                  );
+                },
+              ),
+            ),
 
             const SizedBox(height: 20),
             // Section 4: Account Deletion (BELOW Data & Sync)
@@ -7992,12 +8285,19 @@ class _CustomerDetailsSheet extends ConsumerWidget {
 
     if (eligibleInvoices.isEmpty) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
+        await showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Text(_tr(dialogContext, 'No outstanding invoices')),
             content: Text(
-              _tr(context, 'This customer has no outstanding payments.'),
+              _tr(dialogContext, 'This customer has no outstanding payments.'),
             ),
-            duration: const Duration(seconds: 2),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: Text(_tr(dialogContext, 'OK')),
+              ),
+            ],
           ),
         );
       }
