@@ -174,11 +174,15 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
         if (!await localFile.exists()) return;
       }
       if (!mounted) return;
+      final wasDirty = _hasChanges;
       setState(() {
         if (isLogo) {
           _logoImagePath = localFile.path;
         } else {
           _paymentQrImagePath = localFile.path;
+        }
+        if (!wasDirty) {
+          _initialSnapshot = _profileSnapshot();
         }
       });
     } catch (_) {
@@ -519,22 +523,52 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
       );
     }
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(tr(context, 'Business Profile')),
-        actions: _hasChanges
-            ? [
-                TextButton(
-                  onPressed: _isSaving ? null : _saveProfile,
-                  child: Text(
-                    _isSaving ? tr(context, 'Saving...') : tr(context, 'Save'),
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+    return PopScope(
+      canPop: !_hasChanges && !_isSaving,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop || _isSaving) return;
+        final discard = await showDialog<bool>(
+          context: context,
+          builder: (dialogCtx) => AlertDialog(
+            title: Text(tr(context, 'Discard changes?')),
+            content: Text(
+              tr(
+                context,
+                'You have unsaved changes to your business profile. Are you sure you want to discard them?',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogCtx, false),
+                child: Text(tr(context, 'Keep editing')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogCtx, true),
+                child: Text(tr(context, 'Discard')),
+              ),
+            ],
+          ),
+        );
+        if (discard == true && context.mounted) {
+          Navigator.pop(context);
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(tr(context, 'Business Profile')),
+          actions: _hasChanges
+              ? [
+                  TextButton(
+                    onPressed: _isSaving ? null : _saveProfile,
+                    child: Text(
+                      _isSaving ? tr(context, 'Saving...') : tr(context, 'Save'),
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
                   ),
-                ),
-              ]
-            : const [],
-      ),
-      body: SafeArea(
+                ]
+              : const [],
+        ),
+        body: SafeArea(
         top: false,
         child: Form(
           key: _formKey,
@@ -722,6 +756,18 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
                           controller: _phoneController,
                           keyboardType: TextInputType.phone,
                           onChanged: (_) => setState(() {}),
+                          validator: (v) {
+                            if (v == null || v.trim().isEmpty) return null;
+                            final clean =
+                                v.trim().replaceAll(RegExp(r'[\s\-()]'), '');
+                            if (!RegExp(r'^\+?[0-9]{7,15}$').hasMatch(clean)) {
+                              return tr(
+                                context,
+                                'Enter a valid phone number (7 to 15 digits)',
+                              );
+                            }
+                            return null;
+                          },
                           decoration: const InputDecoration(
                             hintText: 'e.g. 9876543210',
                             prefixIcon: Icon(Icons.phone_outlined),
@@ -737,6 +783,19 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
                           controller: _emailController,
                           keyboardType: TextInputType.emailAddress,
                           onChanged: (_) => setState(() {}),
+                          validator: (v) {
+                            if (v == null || v.trim().isEmpty) return null;
+                            final email = v.trim();
+                            if (!RegExp(
+                              r'^[\w\.\-]+@[a-zA-Z0-9\-]+(\.[a-zA-Z0-9\-]+)+$',
+                            ).hasMatch(email)) {
+                              return tr(
+                                context,
+                                'Enter a valid email address',
+                              );
+                            }
+                            return null;
+                          },
                           decoration: const InputDecoration(
                             hintText: 'e.g. owner@example.com',
                             prefixIcon: Icon(Icons.email_outlined),
@@ -765,6 +824,20 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
                         child: TextFormField(
                           controller: _websiteController,
                           keyboardType: TextInputType.url,
+                          validator: (v) {
+                            if (v == null || v.trim().isEmpty) return null;
+                            final url = v.trim();
+                            if (!RegExp(
+                              r'^(https?:\/\/)?([\da-z\.-]+)\.([a-z\.]{2,6})([\/\w \.-]*)*\/?$',
+                              caseSensitive: false,
+                            ).hasMatch(url)) {
+                              return tr(
+                                context,
+                                'Enter a valid website URL',
+                              );
+                            }
+                            return null;
+                          },
                           decoration: const InputDecoration(
                             hintText: 'e.g. www.mybusiness.com',
                             prefixIcon: Icon(Icons.language_outlined),
@@ -799,6 +872,19 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
                       controller: _gstinController,
                       textCapitalization: TextCapitalization.characters,
                       onChanged: (_) => setState(() {}),
+                      validator: (v) {
+                        if (v == null || v.trim().isEmpty) return null;
+                        final gstin = v.trim().toUpperCase();
+                        if (!RegExp(
+                          r'^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$',
+                        ).hasMatch(gstin)) {
+                          return tr(
+                            context,
+                            'Enter a valid 15-digit GSTIN (e.g. 36AAAAA0000A1Z5)',
+                          );
+                        }
+                        return null;
+                      },
                       decoration: const InputDecoration(
                         hintText: 'e.g. 36AAAAA0000A1Z5',
                         prefixIcon: Icon(Icons.receipt_outlined),
@@ -954,6 +1040,19 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
                         child: TextFormField(
                           controller: _upiIdController,
                           onChanged: (_) => setState(() {}),
+                          validator: (v) {
+                            if (v == null || v.trim().isEmpty) return null;
+                            final upi = v.trim();
+                            if (!RegExp(
+                              r'^[\w\.\-]+@[a-zA-Z0-9]+$',
+                            ).hasMatch(upi)) {
+                              return tr(
+                                context,
+                                'Enter a valid UPI ID (e.g. name@bank or 9876543210@upi)',
+                              );
+                            }
+                            return null;
+                          },
                           decoration: const InputDecoration(
                             hintText: 'e.g. demo.business@upi',
                             prefixIcon: Icon(
@@ -1053,7 +1152,8 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
           ),
         ),
       ),
-    );
+    ),
+  );
   }
 
   Widget _buildDangerZoneSection(ThemeData theme) {

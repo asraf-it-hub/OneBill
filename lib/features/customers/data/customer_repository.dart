@@ -18,6 +18,11 @@ class CustomerRepository {
             ..orderBy([(c) => OrderingTerm.asc(c.name)]))
           .watch();
 
+  Stream<Customer?> watchCustomer(String customerId) =>
+      (_database.select(_database.customers)
+            ..where((c) => c.id.equals(customerId)))
+          .watchSingleOrNull();
+
   Future<String> create({
     required String businessId,
     required String name,

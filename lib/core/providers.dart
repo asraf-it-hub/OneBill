@@ -149,6 +149,11 @@ final customersProvider = StreamProvider.family<List<Customer>, String>(
       ref.watch(customerRepositoryProvider).watchCustomers(businessId),
 );
 
+final customerByIdProvider = StreamProvider.family<Customer?, String>(
+  (ref, customerId) =>
+      ref.watch(customerRepositoryProvider).watchCustomer(customerId),
+);
+
 final customerInvoicesProvider =
     StreamProvider.family<
       List<Invoice>,

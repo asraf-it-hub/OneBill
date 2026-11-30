@@ -13,8 +13,10 @@ import 'package:flutter/material.dart'
         TextSpan,
         TextStyle;
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/database/app_database.dart';
 
@@ -48,7 +50,7 @@ class PdfInvoiceService {
       _cachedOneBillLogo = pw.MemoryImage(logoBytes.buffer.asUint8List());
     } catch (_) {}
   }
-  pw.MemoryImage? _loadMemoryImage(String? raw) {
+  Future<pw.MemoryImage?> _loadMemoryImage(String? raw) async {
     if (raw == null || raw.trim().isEmpty) return null;
     final trimmed = raw.trim();
     if (trimmed.startsWith('data:image/') || trimmed.length > 500) {
@@ -61,9 +63,31 @@ class PdfInvoiceService {
     try {
       final file = File(trimmed);
       if (file.existsSync()) {
-        return pw.MemoryImage(file.readAsBytesSync());
+        return pw.MemoryImage(await file.readAsBytes());
       }
     } catch (_) {}
+    String? userId;
+    try {
+      userId = Supabase.instance.client.auth.currentUser?.id;
+    } catch (_) {}
+    if (userId != null && trimmed.startsWith('$userId/')) {
+      try {
+        final appDir = await getApplicationDocumentsDirectory();
+        final name = trimmed.split('/').last;
+        final cachedBiz = File('${appDir.path}/business_assets/$name');
+        if (cachedBiz.existsSync()) {
+          return pw.MemoryImage(await cachedBiz.readAsBytes());
+        }
+        final cachedReceipt = File('${appDir.path}/receipts/$name');
+        if (cachedReceipt.existsSync()) {
+          return pw.MemoryImage(await cachedReceipt.readAsBytes());
+        }
+        final bytes = await Supabase.instance.client.storage
+            .from('paper-receipts')
+            .download(trimmed);
+        return pw.MemoryImage(bytes);
+      } catch (_) {}
+    }
     return null;
   }
 
@@ -138,19 +162,22 @@ class PdfInvoiceService {
     textPainter.paint(canvas, Offset.zero);
     final picture = recorder.endRecording();
 
-    final width = (textPainter.width * scale).ceil().clamp(1, 4096);
-    final height = (textPainter.height * scale).ceil().clamp(1, 4096);
+    final tpWidth = textPainter.width;
+    final tpHeight = textPainter.height;
+    final width = (tpWidth * scale).ceil().clamp(1, 4096);
+    final height = (tpHeight * scale).ceil().clamp(1, 4096);
 
     final img = await picture.toImage(width, height);
     picture.dispose();
+    textPainter.dispose();
     final byteData = await img.toByteData(format: ui.ImageByteFormat.png);
     img.dispose();
     final bytes = byteData!.buffer.asUint8List();
 
     return pw.Image(
       pw.MemoryImage(bytes),
-      width: textPainter.width,
-      height: textPainter.height,
+      width: tpWidth,
+      height: tpHeight,
     );
   }
 
@@ -191,10 +218,10 @@ class PdfInvoiceService {
     final isPartiallyPaid = invoice.paidPaise > 0 && balance > 0;
 
     // Load logo image if present locally or as Base64 data URI
-    final logoImage = _loadMemoryImage(business.logoImage);
+    final logoImage = await _loadMemoryImage(business.logoImage);
 
     // Load UPI QR image if present locally or as Base64 data URI
-    final qrImage = _loadMemoryImage(business.paymentQrImage);
+    final qrImage = await _loadMemoryImage(business.paymentQrImage);
     final upiUrl = (business.upiId != null && business.upiId!.trim().isNotEmpty)
         ? 'upi://pay?pa=${Uri.encodeComponent(business.upiId!.trim())}&pn=${Uri.encodeComponent(business.upiName?.trim().isNotEmpty == true ? business.upiName!.trim() : business.name)}&cu=INR${balance > 0 ? '&am=${(balance / 100).toStringAsFixed(2)}' : ''}'
         : null;
@@ -935,9 +962,9 @@ class PdfInvoiceService {
     final isFullyPaid = balance <= 0;
     final isPartiallyPaid = invoice.paidPaise > 0 && balance > 0;
 
-    final logoImage = _loadMemoryImage(business.logoImage);
-    final qrImage = _loadMemoryImage(business.paymentQrImage);
-    final receiptImage = _loadMemoryImage(paperReceiptImage);
+    final logoImage = await _loadMemoryImage(business.logoImage);
+    final qrImage = await _loadMemoryImage(business.paymentQrImage);
+    final receiptImage = await _loadMemoryImage(paperReceiptImage);
 
     final oneBillLogo = _cachedOneBillLogo;
 
@@ -1364,18 +1391,18 @@ class PdfInvoiceService {
           pw.SizedBox(height: 4),
           notesWidget,
 
-          // 6. PAGE 2: TERMS & CONDITIONS
-          pw.NewPage(),
+          // 6. TERMS & CONDITIONS
+          pw.SizedBox(height: 14),
           pw.Text(
             'TERMS & CONDITIONS',
             style: pw.TextStyle(
-              fontSize: 14,
+              fontSize: 12,
               fontWeight: pw.FontWeight.bold,
               color: primaryColor,
               letterSpacing: 0.5,
             ),
           ),
-          pw.SizedBox(height: 8),
+          pw.SizedBox(height: 6),
           termsWidget,
         ],
       ),

@@ -3450,18 +3450,30 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
                 icon: const Icon(Icons.storefront_outlined),
                 onSelected: (value) {
                   if (value == '__add_business__') {
-                    showModalBottomSheet<void>(
+                    showModalBottomSheet<String>(
                       context: context,
                       isScrollControlled: true,
                       builder: (_) =>
                           _AddBusinessSheet(accountId: session.accountId!),
-                    );
+                    ).then((newBizId) {
+                      if (newBizId != null && context.mounted) {
+                        showModalBottomSheet<void>(
+                          context: context,
+                          isScrollControlled: true,
+                          builder: (_) =>
+                              PostCreationGuidanceSheet(businessId: newBizId),
+                        );
+                      }
+                    });
                   } else if (value == '__delete_business__') {
-                    final currentBiz = items.firstWhere(
-                      (business) => business.id == session.activeBusinessId,
-                      orElse: () => items.first,
-                    );
-                    _confirmDeleteBusiness(context, currentBiz);
+                    final currentBiz = items
+                        .where(
+                          (business) => business.id == session.activeBusinessId,
+                        )
+                        .firstOrNull;
+                    if (currentBiz != null) {
+                      _confirmDeleteBusiness(context, currentBiz);
+                    }
                   } else {
                     ref
                         .read(businessRepositoryProvider)
@@ -3695,12 +3707,30 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
                 label: Text(_tr(context, 'Add expense')),
               )
             : FloatingActionButton.extended(
-                onPressed: () => showModalBottomSheet<void>(
-                  context: context,
-                  isScrollControlled: true,
-                  builder: (_) =>
-                      _AddCustomerSheet(businessId: session.activeBusinessId!),
-                ),
+                onPressed: () async {
+                  final existing = await showModalBottomSheet<Customer>(
+                    context: context,
+                    isScrollControlled: true,
+                    builder: (_) =>
+                        _AddCustomerSheet(businessId: session.activeBusinessId!),
+                  );
+                  if (existing != null && context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(_tr(context, 'This customer already exists')),
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
+                    showModalBottomSheet<void>(
+                      context: context,
+                      isScrollControlled: true,
+                      builder: (_) => _CustomerDetailsSheet(
+                        businessId: session.activeBusinessId!,
+                        customer: existing,
+                      ),
+                    );
+                  }
+                },
                 icon: const Icon(Icons.person_add_alt_1),
                 label: Text(_tr(context, 'Add customer')),
               ),
@@ -5398,6 +5428,10 @@ class _IncomeEditorState extends ConsumerState<_IncomeEditor> {
   late final TextEditingController amount, description;
   late DateTime date;
   bool saving = false;
+  late String _initialAmount;
+  late String _initialDescription;
+  late DateTime _initialDate;
+
   @override
   void initState() {
     super.initState();
@@ -5408,6 +5442,9 @@ class _IncomeEditorState extends ConsumerState<_IncomeEditor> {
     );
     description = TextEditingController(text: widget.income?.description ?? '');
     date = widget.income?.incomeDate ?? DateTime.now();
+    _initialAmount = amount.text;
+    _initialDescription = description.text;
+    _initialDate = date;
   }
 
   @override
@@ -5508,7 +5545,10 @@ class _IncomeEditorState extends ConsumerState<_IncomeEditor> {
     }
   }
 
-  bool get _isDirty => amount.text.isNotEmpty || description.text.isNotEmpty;
+  bool get _isDirty =>
+      amount.text != _initialAmount ||
+      description.text != _initialDescription ||
+      date != _initialDate;
 
   @override
   Widget build(BuildContext context) => PopScope(
@@ -5547,6 +5587,7 @@ class _IncomeEditorState extends ConsumerState<_IncomeEditor> {
               decoration: InputDecoration(
                 labelText: _tr(context, 'Amount (₹)'),
               ),
+              onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: 12),
             TextField(
@@ -5554,6 +5595,7 @@ class _IncomeEditorState extends ConsumerState<_IncomeEditor> {
               decoration: InputDecoration(
                 labelText: _tr(context, 'Description (optional)'),
               ),
+              onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: 12),
             ListTile(
@@ -5781,6 +5823,10 @@ class _ExpenseEditorState extends ConsumerState<_ExpenseEditor> {
   bool saving = false;
   String? _amountError;
   String? _categoryError;
+  late String _initialAmount;
+  late String _initialCategory;
+  late String _initialDescription;
+  late DateTime _initialDate;
 
   @override
   void initState() {
@@ -5795,6 +5841,10 @@ class _ExpenseEditorState extends ConsumerState<_ExpenseEditor> {
       text: widget.expense?.description ?? '',
     );
     date = widget.expense?.expenseDate ?? DateTime.now();
+    _initialAmount = amount.text;
+    _initialCategory = category.text;
+    _initialDescription = description.text;
+    _initialDate = date;
   }
 
   @override
@@ -5876,9 +5926,10 @@ class _ExpenseEditorState extends ConsumerState<_ExpenseEditor> {
   }
 
   bool get _isDirty =>
-      amount.text.isNotEmpty ||
-      category.text.isNotEmpty ||
-      description.text.isNotEmpty;
+      amount.text != _initialAmount ||
+      category.text != _initialCategory ||
+      description.text != _initialDescription ||
+      date != _initialDate;
 
   @override
   Widget build(BuildContext context) => PopScope(
@@ -5920,7 +5971,9 @@ class _ExpenseEditorState extends ConsumerState<_ExpenseEditor> {
                 errorText: _amountError,
               ),
               onChanged: (_) {
-                if (_amountError != null) setState(() => _amountError = null);
+                setState(() {
+                  if (_amountError != null) _amountError = null;
+                });
               },
             ),
             const SizedBox(height: 12),
@@ -5931,9 +5984,9 @@ class _ExpenseEditorState extends ConsumerState<_ExpenseEditor> {
                 errorText: _categoryError,
               ),
               onChanged: (_) {
-                if (_categoryError != null) {
-                  setState(() => _categoryError = null);
-                }
+                setState(() {
+                  if (_categoryError != null) _categoryError = null;
+                });
               },
             ),
             const SizedBox(height: 12),
@@ -5942,6 +5995,7 @@ class _ExpenseEditorState extends ConsumerState<_ExpenseEditor> {
               decoration: InputDecoration(
                 labelText: _tr(context, 'Description (optional)'),
               ),
+              onChanged: (_) => setState(() {}),
             ),
             const SizedBox(height: 12),
             _DatePickerField(
@@ -7378,27 +7432,37 @@ class _BusinessSettingsSheetState
     );
     if (confirmed != true || !context.mounted) return;
 
-    var dialogShown = true;
+    BuildContext? progressCtx;
+    void dismissProgress() {
+      if (progressCtx != null && progressCtx!.mounted) {
+        Navigator.of(progressCtx!).pop();
+        progressCtx = null;
+      }
+    }
+
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (dlgCtx) => PopScope(
-        canPop: false,
-        child: AlertDialog(
-          content: Row(
-            children: [
-              const CircularProgressIndicator(),
-              const SizedBox(width: 20),
-              Expanded(
-                child: Text(
-                  _tr(context, 'Exporting backup...'),
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+      builder: (dlgCtx) {
+        progressCtx = dlgCtx;
+        return PopScope(
+          canPop: false,
+          child: AlertDialog(
+            content: Row(
+              children: [
+                const CircularProgressIndicator(),
+                const SizedBox(width: 20),
+                Expanded(
+                  child: Text(
+                    _tr(context, 'Exporting backup...'),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
 
     try {
@@ -7408,10 +7472,7 @@ class _BusinessSettingsSheetState
         businessName: widget.business.name,
       );
 
-      if (dialogShown && context.mounted) {
-        dialogShown = false;
-        Navigator.of(context, rootNavigator: true).pop();
-      }
+      dismissProgress();
 
       final safeName = widget.business.name
           .replaceAll(RegExp(r'[^a-zA-Z0-9_-]+'), '_')
@@ -7451,10 +7512,7 @@ class _BusinessSettingsSheetState
         );
       }
     } catch (e) {
-      if (dialogShown && context.mounted) {
-        dialogShown = false;
-        Navigator.of(context, rootNavigator: true).pop();
-      }
+      dismissProgress();
       if (context.mounted) {
         AppToast.showError(
           context,
@@ -7465,7 +7523,6 @@ class _BusinessSettingsSheetState
   }
 
   Future<void> _handleRestoreBackup(BuildContext context, WidgetRef ref) async {
-    bool dialogShown = false;
     try {
       final result = await FilePicker.pickFiles(
         type: FileType.custom,
@@ -7537,28 +7594,38 @@ class _BusinessSettingsSheetState
 
       if (confirmed != true || !context.mounted) return;
 
+      BuildContext? progressCtx;
+      void dismissProgress() {
+        if (progressCtx != null && progressCtx!.mounted) {
+          Navigator.of(progressCtx!).pop();
+          progressCtx = null;
+        }
+      }
+
       showDialog<void>(
         context: context,
         barrierDismissible: false,
-        builder: (dlgCtx) => PopScope(
-          canPop: false,
-          child: AlertDialog(
-            content: Row(
-              children: [
-                const CircularProgressIndicator(),
-                const SizedBox(width: 20),
-                Expanded(
-                  child: Text(
-                    _tr(context, 'Restoring backup...'),
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+        builder: (dlgCtx) {
+          progressCtx = dlgCtx;
+          return PopScope(
+            canPop: false,
+            child: AlertDialog(
+              content: Row(
+                children: [
+                  const CircularProgressIndicator(),
+                  const SizedBox(width: 20),
+                  Expanded(
+                    child: Text(
+                      _tr(context, 'Restoring backup...'),
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       );
-      dialogShown = true;
 
       await backupService.restoreBusiness(
         targetBusinessId: widget.business.id,
@@ -7577,11 +7644,9 @@ class _BusinessSettingsSheetState
         ref.read(syncWorkerProvider).syncBusiness(widget.business.id);
       } catch (_) {}
 
+      dismissProgress();
+
       if (context.mounted) {
-        if (dialogShown) {
-          Navigator.of(context, rootNavigator: true).pop();
-          dialogShown = false;
-        }
         AppToast.showSuccess(
           context,
           _tr(context, 'Backup restored successfully'),
@@ -7589,18 +7654,10 @@ class _BusinessSettingsSheetState
       }
     } catch (e) {
       if (context.mounted) {
-        if (dialogShown) {
-          Navigator.of(context, rootNavigator: true).pop();
-          dialogShown = false;
-        }
         AppToast.showError(
           context,
           _cleanErrorMessage(e, _tr(context, 'Invalid backup file')),
         );
-      }
-    } finally {
-      if (dialogShown && context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
       }
     }
   }
@@ -7710,27 +7767,38 @@ class _BusinessSettingsSheetState
 
     if (!context.mounted) return;
 
+    BuildContext? progressCtx;
+    void dismissProgress() {
+      if (progressCtx != null && progressCtx!.mounted) {
+        Navigator.of(progressCtx!).pop();
+        progressCtx = null;
+      }
+    }
+
     // 4. Show modal progress barrier while deletion executes
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (dlgCtx) => PopScope(
-        canPop: false,
-        child: AlertDialog(
-          content: Row(
-            children: [
-              const CircularProgressIndicator(color: Color(0xFFDC2626)),
-              const SizedBox(width: 20),
-              Expanded(
-                child: Text(
-                  _tr(context, 'Deleting account...'),
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+      builder: (dlgCtx) {
+        progressCtx = dlgCtx;
+        return PopScope(
+          canPop: false,
+          child: AlertDialog(
+            content: Row(
+              children: [
+                const CircularProgressIndicator(color: Color(0xFFDC2626)),
+                const SizedBox(width: 20),
+                Expanded(
+                  child: Text(
+                    _tr(context, 'Deleting account...'),
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
 
     final auth = ref.read(authServiceProvider);
@@ -7763,9 +7831,7 @@ class _BusinessSettingsSheetState
       } catch (_) {}
 
       // Close progress dialog if open
-      if (context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-      }
+      dismissProgress();
 
       // 7. Reset session and route user to Welcome / Sign In screen
       ref.invalidate(sessionProvider);
@@ -7785,9 +7851,7 @@ class _BusinessSettingsSheetState
       }
     } catch (error) {
       // Close progress dialog
-      if (context.mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-      }
+      dismissProgress();
       if (backendDeleted) {
         // The cloud account is already gone; do not leave a stale authenticated
         // session active if local cleanup encounters a recoverable failure.
@@ -7832,6 +7896,17 @@ class _BusinessSettingsSheetState
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final businesses = ref
+            .watch(businessesProvider(widget.business.accountId))
+            .valueOrNull ??
+        [];
+    final business = businesses
+            .where((b) => b.id == widget.business.id)
+            .firstOrNull ??
+        widget.business;
+    final currentLang = ref.watch(appLanguageProvider);
+    final displayLang = currentLang.isNotEmpty ? currentLang : _language;
+
     return Scaffold(
       appBar: AppBar(title: Text(_tr(context, 'Settings'))),
       body: SafeArea(
@@ -7868,13 +7943,13 @@ class _BusinessSettingsSheetState
                   ),
                 ),
                 title: Text(
-                  widget.business.name,
+                  business.name,
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.bold,
                   ),
                 ),
                 subtitle: Text(
-                  '${_tr(context, 'Owner')}: ${widget.business.ownerName}\n${_tr(context, 'Tap to view and edit shop name, owner, logo, GSTIN, UPI & address')}',
+                  '${_tr(context, 'Owner')}: ${business.ownerName}\n${_tr(context, 'Tap to view and edit shop name, owner, logo, GSTIN, UPI & address')}',
                   style: theme.textTheme.bodySmall,
                 ),
                 trailing: const Icon(Icons.chevron_right_rounded),
@@ -7883,7 +7958,7 @@ class _BusinessSettingsSheetState
                     context,
                     MaterialPageRoute(
                       builder: (_) =>
-                          BusinessProfileScreen(businessId: widget.business.id),
+                          BusinessProfileScreen(businessId: business.id),
                     ),
                   );
                 },
@@ -7975,8 +8050,9 @@ class _BusinessSettingsSheetState
                   vertical: 8,
                 ),
                 child: DropdownButtonFormField<String>(
-                  initialValue: ['en', 'hi', 'te'].contains(_language)
-                      ? _language
+                  key: ValueKey(displayLang),
+                  initialValue: ['en', 'hi', 'te'].contains(displayLang)
+                      ? displayLang
                       : 'en',
                   decoration: InputDecoration(
                     labelText: _tr(context, 'App Language'),
@@ -8363,12 +8439,7 @@ class _AddBusinessSheetState extends ConsumerState<_AddBusinessSheet> {
       }
       await ref.read(syncWorkerProvider).retryFailedOperations(newBizId);
       if (mounted) {
-        Navigator.pop(context);
-        showModalBottomSheet<void>(
-          context: context,
-          isScrollControlled: true,
-          builder: (_) => PostCreationGuidanceSheet(businessId: newBizId),
-        );
+        Navigator.pop(context, newBizId);
       }
     } catch (error) {
       if (mounted) {
@@ -8527,7 +8598,7 @@ class _CustomerDetailsSheet extends ConsumerWidget {
   final String businessId;
   final Customer customer;
 
-  Widget _buildCallButton(BuildContext context) {
+  Widget _buildCallButton(BuildContext context, Customer customer) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
@@ -8577,7 +8648,11 @@ class _CustomerDetailsSheet extends ConsumerWidget {
     );
   }
 
-  Widget _buildWhatsAppButton(BuildContext context, WidgetRef ref) {
+  Widget _buildWhatsAppButton(
+    BuildContext context,
+    WidgetRef ref,
+    Customer customer,
+  ) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
@@ -8596,7 +8671,7 @@ class _CustomerDetailsSheet extends ConsumerWidget {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: () => _sendWhatsAppReminder(context, ref),
+          onTap: () => _sendWhatsAppReminder(context, ref, customer),
           borderRadius: BorderRadius.circular(20),
           child: Ink(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -8620,10 +8695,11 @@ class _CustomerDetailsSheet extends ConsumerWidget {
   Future<void> _sendWhatsAppReminder(
     BuildContext context,
     WidgetRef ref,
+    Customer customer,
   ) async {
     final rawPhone = customer.phone.trim();
     var cleanPhone = rawPhone.replaceAll(RegExp(r'[^\d]'), '');
-    if (cleanPhone.isEmpty || cleanPhone.length < 10) {
+    if (cleanPhone.length < 7 || cleanPhone.length > 15) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -8640,7 +8716,9 @@ class _CustomerDetailsSheet extends ConsumerWidget {
       return;
     }
 
-    if (cleanPhone.length == 10) {
+    if (cleanPhone.length == 11 && cleanPhone.startsWith('0')) {
+      cleanPhone = '91${cleanPhone.substring(1)}';
+    } else if (cleanPhone.length == 10) {
       cleanPhone = '91$cleanPhone';
     }
 
@@ -8835,17 +8913,19 @@ class _CustomerDetailsSheet extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final liveCustomer =
+        ref.watch(customerByIdProvider(customer.id)).valueOrNull ?? customer;
     final invoices = ref.watch(
       customerInvoicesProvider((
         businessId: businessId,
-        customerId: customer.id,
+        customerId: liveCustomer.id,
       )),
     );
     final invoiceRepository = ref.read(invoiceRepositoryProvider);
     final outstanding = ref.watch(
       customerOutstandingProvider((
         businessId: businessId,
-        customerId: customer.id,
+        customerId: liveCustomer.id,
       )),
     );
     return DraggableScrollableSheet(
@@ -8868,7 +8948,7 @@ class _CustomerDetailsSheet extends ConsumerWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      customer.name,
+                      liveCustomer.name,
                       style: Theme.of(context).textTheme.headlineSmall,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -8876,20 +8956,32 @@ class _CustomerDetailsSheet extends ConsumerWidget {
                   ),
                   IconButton(
                     tooltip: _tr(context, 'Customer info'),
-                    onPressed: () => showModalBottomSheet<void>(
-                      context: context,
-                      builder: (_) => _CustomerInfoSheet(
-                        businessId: businessId,
-                        customer: customer,
-                        outstanding: outstanding,
-                      ),
-                    ),
+                    onPressed: () async {
+                      final result = await showModalBottomSheet<String>(
+                        context: context,
+                        builder: (_) => _CustomerInfoSheet(
+                          businessId: businessId,
+                          customer: liveCustomer,
+                          outstanding: outstanding,
+                        ),
+                      );
+                      if (result == 'edit' && context.mounted) {
+                        showModalBottomSheet<void>(
+                          context: context,
+                          isScrollControlled: true,
+                          builder: (_) => _EditCustomerSheet(
+                            businessId: businessId,
+                            customer: liveCustomer,
+                          ),
+                        );
+                      }
+                    },
                     icon: const Icon(Icons.info_outline),
                   ),
                   const SizedBox(width: 4),
-                  _buildCallButton(context),
+                  _buildCallButton(context, liveCustomer),
                   const SizedBox(width: 4),
-                  _buildWhatsAppButton(context, ref),
+                  _buildWhatsAppButton(context, ref, liveCustomer),
                   IconButton(
                     tooltip: _tr(context, 'Remove customer'),
                     onPressed: () => _confirmArchive(context, ref),
@@ -8986,7 +9078,7 @@ class _CustomerDetailsSheet extends ConsumerWidget {
   }
 }
 
-class _CustomerInfoSheet extends StatelessWidget {
+class _CustomerInfoSheet extends ConsumerWidget {
   const _CustomerInfoSheet({
     required this.businessId,
     required this.customer,
@@ -8997,92 +9089,89 @@ class _CustomerInfoSheet extends StatelessWidget {
   final AsyncValue<int> outstanding;
 
   @override
-  Widget build(BuildContext context) => SafeArea(
-    child: Padding(
-      padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            _tr(context, 'Customer information'),
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: _CustomerInfoLine(
-                  icon: Icons.phone_outlined,
-                  label: _tr(context, 'Mobile'),
-                  value: customer.phone,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final liveCustomer =
+        ref.watch(customerByIdProvider(customer.id)).valueOrNull ?? customer;
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              _tr(context, 'Customer information'),
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: _CustomerInfoLine(
+                    icon: Icons.phone_outlined,
+                    label: _tr(context, 'Mobile'),
+                    value: liveCustomer.phone,
+                  ),
                 ),
-              ),
-              IconButton(
-                tooltip: _tr(context, 'Call customer'),
-                onPressed: () => _launchCustomerCall(context, customer.phone),
-                icon: const Icon(Icons.phone_outlined),
-              ),
-              IconButton(
-                tooltip: _tr(context, 'Copy mobile number'),
-                onPressed: () async {
-                  await Clipboard.setData(ClipboardData(text: customer.phone));
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(_tr(context, 'Mobile number copied')),
-                      ),
+                IconButton(
+                  tooltip: _tr(context, 'Call customer'),
+                  onPressed: () =>
+                      _launchCustomerCall(context, liveCustomer.phone),
+                  icon: const Icon(Icons.phone_outlined),
+                ),
+                IconButton(
+                  tooltip: _tr(context, 'Copy mobile number'),
+                  onPressed: () async {
+                    await Clipboard.setData(
+                      ClipboardData(text: liveCustomer.phone),
                     );
-                  }
-                },
-                icon: const Icon(Icons.copy_outlined),
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(_tr(context, 'Mobile number copied')),
+                        ),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.copy_outlined),
+                ),
+              ],
+            ),
+            outstanding.maybeWhen(
+              data: (amount) => _CustomerInfoLine(
+                icon: Icons.account_balance_wallet_outlined,
+                label: _tr(context, 'Due'),
+                value: amount == 0 ? _tr(context, 'Clear') : _rupees(amount),
+              ),
+              orElse: () => const SizedBox.shrink(),
+            ),
+            if (liveCustomer.email != null) ...[
+              const SizedBox(height: 12),
+              _CustomerInfoLine(
+                icon: Icons.email_outlined,
+                label: _tr(context, 'Email'),
+                value: liveCustomer.email!,
               ),
             ],
-          ),
-          outstanding.maybeWhen(
-            data: (amount) => _CustomerInfoLine(
-              icon: Icons.account_balance_wallet_outlined,
-              label: _tr(context, 'Due'),
-              value: amount == 0 ? _tr(context, 'Clear') : _rupees(amount),
-            ),
-            orElse: () => const SizedBox.shrink(),
-          ),
-          if (customer.email != null) ...[
-            const SizedBox(height: 12),
-            _CustomerInfoLine(
-              icon: Icons.email_outlined,
-              label: _tr(context, 'Email'),
-              value: customer.email!,
+            if (liveCustomer.notes != null) ...[
+              const SizedBox(height: 12),
+              _CustomerInfoLine(
+                icon: Icons.notes_outlined,
+                label: _tr(context, 'Notes'),
+                value: liveCustomer.notes!,
+              ),
+            ],
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(context, 'edit'),
+              icon: const Icon(Icons.edit_outlined),
+              label: Text(_tr(context, 'Edit customer')),
             ),
           ],
-          if (customer.notes != null) ...[
-            const SizedBox(height: 12),
-            _CustomerInfoLine(
-              icon: Icons.notes_outlined,
-              label: _tr(context, 'Notes'),
-              value: customer.notes!,
-            ),
-          ],
-          const SizedBox(height: 20),
-          FilledButton.icon(
-            onPressed: () {
-              Navigator.pop(context);
-              showModalBottomSheet<void>(
-                context: context,
-                isScrollControlled: true,
-                builder: (_) => _EditCustomerSheet(
-                  businessId: businessId,
-                  customer: customer,
-                ),
-              );
-            },
-            icon: const Icon(Icons.edit_outlined),
-            label: Text(_tr(context, 'Edit customer')),
-          ),
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _CustomerInvoiceList extends StatefulWidget {
@@ -9424,6 +9513,8 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
     WidgetRef ref,
     Invoice invoice,
   ) async {
+    final receiptImage = invoice.paperReceiptImage;
+    if (receiptImage == null || receiptImage.trim().isEmpty) return;
     try {
       final (_, business, customer) = await _pdfData(ref, invoice);
       final bytes = await ref
@@ -9432,7 +9523,7 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
             business: business,
             customer: customer,
             invoice: invoice,
-            paperReceiptImage: invoice.paperReceiptImage!,
+            paperReceiptImage: receiptImage,
           );
       final fileName = 'Receipt_${invoice.invoiceNumber}.pdf';
       await Printing.layoutPdf(onLayout: (_) async => bytes, name: fileName);
@@ -9457,6 +9548,8 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
     WidgetRef ref,
     Invoice invoice,
   ) async {
+    final receiptImage = invoice.paperReceiptImage;
+    if (receiptImage == null || receiptImage.trim().isEmpty) return;
     try {
       final (_, business, customer) = await _pdfData(ref, invoice);
       final bytes = await ref
@@ -9465,7 +9558,7 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
             business: business,
             customer: customer,
             invoice: invoice,
-            paperReceiptImage: invoice.paperReceiptImage!,
+            paperReceiptImage: receiptImage,
           );
 
       final fileName = 'Receipt_${invoice.invoiceNumber}.pdf';
@@ -9627,10 +9720,16 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
     return userId != null && value.startsWith('$userId/');
   }
 
+  static final Map<String, Uint8List> _receiptMemoryCache = {};
+
   Future<Uint8List> _downloadRemoteReceipt(String path) async {
-    return Supabase.instance.client.storage
+    final cached = _receiptMemoryCache[path];
+    if (cached != null) return cached;
+    final bytes = await Supabase.instance.client.storage
         .from('paper-receipts')
         .download(path);
+    _receiptMemoryCache[path] = bytes;
+    return bytes;
   }
 
   Future<(Uint8List, BusinessesData, Customer)> _pdfData(
@@ -9725,10 +9824,13 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
     );
     final customers =
         ref.watch(customersProvider(businessId)).valueOrNull ?? [];
-    final customer = customers.cast<Customer?>().firstWhere(
-      (c) => c?.id == invoice.customerId,
-      orElse: () => null,
-    );
+    final customer = ref
+            .watch(customerByIdProvider(invoice.customerId))
+            .valueOrNull ??
+        customers.cast<Customer?>().firstWhere(
+          (c) => c?.id == invoice.customerId,
+          orElse: () => null,
+        );
     final total = repository.total(invoice);
     final balance = repository.balance(invoice);
     final status = repository.status(invoice);
@@ -10536,8 +10638,16 @@ class _EditInvoiceDetailsSheetState
   DateTime? dueAt;
   final items = <_InvoiceItemDraft>[];
   bool saving = false;
+  bool _loadingItems = true;
   String? _paperReceiptImage;
   File? _paperReceiptFile;
+
+  String _initialDiscount = '';
+  String _initialInterest = '';
+  String _initialNotes = '';
+  DateTime? _initialDueAt;
+  String? _initialReceiptImage;
+  String _initialItemsSnapshot = '';
 
   @override
   void initState() {
@@ -10571,20 +10681,30 @@ class _EditInvoiceDetailsSheetState
       }
       final appDir = await getApplicationDocumentsDirectory();
       final receiptsDir = Directory('${appDir.path}/receipts');
+      if (!receiptsDir.existsSync()) receiptsDir.createSync(recursive: true);
       final localFile = File(
         '${receiptsDir.path}/receipt_${widget.invoice.id}.jpg',
       );
       if (localFile.existsSync()) {
         if (mounted) setState(() => _paperReceiptFile = localFile);
-      } else {
-        final base64Data = _paperReceiptImage!.contains(',')
-            ? _paperReceiptImage!.split(',').last
-            : _paperReceiptImage!;
-        final bytes = base64Decode(base64Data);
-        if (!receiptsDir.existsSync()) receiptsDir.createSync(recursive: true);
+        return;
+      }
+      final trimmed = _paperReceiptImage!.trim();
+      final userId = Supabase.instance.client.auth.currentUser?.id;
+      if (userId != null && trimmed.startsWith('$userId/')) {
+        final bytes = await Supabase.instance.client.storage
+            .from('paper-receipts')
+            .download(trimmed);
         await localFile.writeAsBytes(bytes);
         if (mounted) setState(() => _paperReceiptFile = localFile);
+        return;
       }
+      final base64Data = trimmed.contains(',')
+          ? trimmed.split(',').last
+          : trimmed;
+      final bytes = base64Decode(base64Data);
+      await localFile.writeAsBytes(bytes);
+      if (mounted) setState(() => _paperReceiptFile = localFile);
     } catch (_) {}
   }
 
@@ -10715,6 +10835,10 @@ class _EditInvoiceDetailsSheetState
     return const Icon(Icons.receipt_long, size: 28);
   }
 
+  String _computeItemsSnapshot() => items
+      .map((i) => '${i.description.text}|${i.quantity.text}|${i.unitPrice.text}')
+      .join(';');
+
   Future<void> _loadItems() async {
     final db = ref.read(databaseProvider);
     final rows =
@@ -10724,6 +10848,7 @@ class _EditInvoiceDetailsSheetState
             .get();
     if (!mounted) return;
     setState(() {
+      items.clear();
       for (final row in rows) {
         final d = _InvoiceItemDraft();
         d.description.text = row.description;
@@ -10731,6 +10856,13 @@ class _EditInvoiceDetailsSheetState
         d.unitPrice.text = (row.unitPricePaise / 100).toStringAsFixed(2);
         items.add(d);
       }
+      _initialDiscount = discount.text;
+      _initialInterest = interest.text;
+      _initialNotes = notes.text;
+      _initialDueAt = dueAt;
+      _initialReceiptImage = _paperReceiptImage;
+      _initialItemsSnapshot = _computeItemsSnapshot();
+      _loadingItems = false;
     });
   }
 
@@ -10756,6 +10888,7 @@ class _EditInvoiceDetailsSheetState
   }
 
   Future<void> save() async {
+    if (_loadingItems || saving) return;
     if (!_formKey.currentState!.validate()) return;
     setState(() => saving = true);
     try {
@@ -10788,14 +10921,16 @@ class _EditInvoiceDetailsSheetState
     }
   }
 
-  bool get _isDirty =>
-      discount.text.isNotEmpty ||
-      interest.text.isNotEmpty ||
-      notes.text.isNotEmpty ||
-      _paperReceiptImage != widget.invoice.paperReceiptImage ||
-      items.any(
-        (i) => i.description.text.isNotEmpty || i.unitPrice.text.isNotEmpty,
-      );
+  bool get _isDirty {
+    if (_loadingItems) return false;
+    if (discount.text != _initialDiscount) return true;
+    if (interest.text != _initialInterest) return true;
+    if (notes.text != _initialNotes) return true;
+    if (dueAt != _initialDueAt) return true;
+    if (_paperReceiptImage != _initialReceiptImage) return true;
+    if (_computeItemsSnapshot() != _initialItemsSnapshot) return true;
+    return false;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -11067,6 +11202,7 @@ class _EditInvoiceDetailsSheetState
                         ),
                       ),
                     ),
+                    onChanged: (_) => setState(() {}),
                   ),
                   const SizedBox(height: 12),
 
@@ -11305,8 +11441,8 @@ class _EditInvoiceDetailsSheetState
                           borderRadius: BorderRadius.circular(14),
                         ),
                       ),
-                      onPressed: saving ? null : save,
-                      icon: saving
+                      onPressed: (_loadingItems || saving) ? null : save,
+                      icon: (_loadingItems || saving)
                           ? SizedBox(
                               width: 20,
                               height: 20,
@@ -11317,9 +11453,11 @@ class _EditInvoiceDetailsSheetState
                             )
                           : const Icon(Icons.check_circle_rounded, size: 20),
                       label: Text(
-                        saving
-                            ? _tr(context, 'Saving...')
-                            : _tr(context, 'Save changes'),
+                        _loadingItems
+                            ? _tr(context, 'Loading...')
+                            : saving
+                                ? _tr(context, 'Saving...')
+                                : _tr(context, 'Save changes'),
                         style: const TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
@@ -11384,7 +11522,7 @@ class _EditCustomerSheetState extends ConsumerState<_EditCustomerSheet> {
             businessId: widget.businessId,
             customerId: widget.customer.id,
             name: _name.text,
-            phone: _phone.text,
+            phone: ContactService.normalizePhone(_phone.text),
             email: _email.text,
             notes: _notes.text,
           );
@@ -11450,6 +11588,7 @@ class _EditCustomerSheetState extends ConsumerState<_EditCustomerSheet> {
                     labelText: _tr(context, 'Customer name'),
                   ),
                   validator: _required,
+                  onChanged: (_) => setState(() {}),
                 ),
                 const SizedBox(height: 16),
                 TextFormField(
@@ -11459,6 +11598,7 @@ class _EditCustomerSheetState extends ConsumerState<_EditCustomerSheet> {
                     labelText: _tr(context, 'Mobile number'),
                   ),
                   validator: _phoneValidator,
+                  onChanged: (_) => setState(() {}),
                 ),
                 const SizedBox(height: 16),
                 TextFormField(
@@ -11468,6 +11608,7 @@ class _EditCustomerSheetState extends ConsumerState<_EditCustomerSheet> {
                     labelText: _tr(context, 'Email (optional)'),
                   ),
                   validator: _optionalEmailValidator,
+                  onChanged: (_) => setState(() {}),
                 ),
                 const SizedBox(height: 16),
                 TextFormField(
@@ -11477,6 +11618,7 @@ class _EditCustomerSheetState extends ConsumerState<_EditCustomerSheet> {
                   decoration: InputDecoration(
                     labelText: _tr(context, 'Notes (optional)'),
                   ),
+                  onChanged: (_) => setState(() {}),
                 ),
                 const SizedBox(height: 24),
                 FilledButton(
@@ -11819,6 +11961,7 @@ class _RecordPaymentSheetState extends ConsumerState<_RecordPaymentSheet> {
                     decoration: InputDecoration(
                       labelText: _tr(context, 'Amount received (₹)'),
                     ),
+                    onChanged: (_) => setState(() {}),
                     validator: (value) {
                       if (_remaining <= 0) {
                         return _tr(
@@ -11854,9 +11997,10 @@ class _RecordPaymentSheetState extends ConsumerState<_RecordPaymentSheet> {
                       onPressed: _saving
                           ? null
                           : () {
-                              _amount.text = (_remaining / 100).toStringAsFixed(
-                                2,
-                              );
+                              setState(() {
+                                _amount.text =
+                                    (_remaining / 100).toStringAsFixed(2);
+                              });
                             },
                       child: Text(_tr(context, 'Use full balance')),
                     ),
@@ -11893,6 +12037,7 @@ class _RecordPaymentSheetState extends ConsumerState<_RecordPaymentSheet> {
                     decoration: InputDecoration(
                       labelText: _tr(context, 'Note (optional)'),
                     ),
+                    onChanged: (_) => setState(() {}),
                   ),
                   const SizedBox(height: 24),
                   FilledButton(
@@ -12419,6 +12564,7 @@ class _CreateInvoiceSheetState extends ConsumerState<_CreateInvoiceSheet> {
                         ),
                       ),
                     ),
+                    onChanged: (_) => setState(() {}),
                   ),
                   const SizedBox(height: 12),
 
@@ -13050,21 +13196,7 @@ class _AddCustomerSheetState extends ConsumerState<_AddCustomerSheet> {
                 .getSingleOrNull();
 
         if (existing != null && mounted) {
-          Navigator.pop(context);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(_tr(context, 'This customer already exists')),
-              duration: const Duration(seconds: 2),
-            ),
-          );
-          showModalBottomSheet<void>(
-            context: context,
-            isScrollControlled: true,
-            builder: (_) => _CustomerDetailsSheet(
-              businessId: widget.businessId,
-              customer: existing,
-            ),
-          );
+          Navigator.pop(context, existing);
           return;
         }
       }
@@ -13259,15 +13391,18 @@ class _AddCustomerSheetState extends ConsumerState<_AddCustomerSheet> {
                     prefixIcon: const Icon(Icons.person_outline_rounded),
                   ),
                   validator: _required,
+                  onChanged: (_) => setState(() {}),
                 ),
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: _phone,
                   keyboardType: TextInputType.phone,
                   onChanged: (_) {
-                    if (_phoneError != null) {
-                      setState(() => _phoneError = null);
-                    }
+                    setState(() {
+                      if (_phoneError != null) {
+                        _phoneError = null;
+                      }
+                    });
                   },
                   decoration: InputDecoration(
                     labelText: _tr(context, 'Mobile number'),
@@ -13499,30 +13634,30 @@ String? _quantityValidator(String? value) {
 
 int _parseRupees(String value) {
   final trimmed = value.trim();
-  if (!RegExp(r'^\d{1,12}(\.\d{1,2})?$').hasMatch(trimmed)) return 0;
+  if (trimmed.isEmpty) return 0;
+  if (!RegExp(r'^\d{1,12}(\.\d+)?$').hasMatch(trimmed)) return 0;
   final parts = trimmed.split('.');
   final rupees = int.tryParse(parts.first) ?? 0;
   final paise = parts.length == 1
       ? 0
-      : (int.tryParse(parts[1].padRight(2, '0')) ?? 0);
+      : (int.tryParse(parts[1].length > 2 ? parts[1].substring(0, 2) : parts[1].padRight(2, '0')) ?? 0);
   return rupees * 100 + paise;
 }
 
 int _parseOptionalRupees(String value) =>
     value.trim().isEmpty ? 0 : _parseRupees(value);
 
-int _tryParseRupees(String value) {
-  if (!RegExp(r'^\d{1,12}(\.\d{1,2})?$').hasMatch(value.trim())) return 0;
-  return _parseRupees(value);
-}
+int _tryParseRupees(String value) => _parseRupees(value);
 
 int _parseQuantityMilliunits(String value) {
-  if (value.trim().isEmpty) return 0;
-  final parts = value.trim().split('.');
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) return 0;
+  if (!RegExp(r'^\d{1,9}(\.\d+)?$').hasMatch(trimmed)) return 0;
+  final parts = trimmed.split('.');
   final whole = int.tryParse(parts.first) ?? 0;
   final fraction = parts.length == 1
       ? 0
-      : int.tryParse(parts[1].padRight(3, '0')) ?? 0;
+      : (int.tryParse(parts[1].length > 3 ? parts[1].substring(0, 3) : parts[1].padRight(3, '0')) ?? 0);
   return whole * 1000 + fraction;
 }
 

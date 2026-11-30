@@ -39,6 +39,12 @@ class MainActivity : FlutterFragmentActivity() {
             }
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        pendingContactResult?.error("CANCELLED", "Activity destroyed", null)
+        pendingContactResult = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQUEST_CODE_PICK_CONTACT) {
