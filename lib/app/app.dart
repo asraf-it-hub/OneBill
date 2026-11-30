@@ -174,11 +174,17 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
   bool _checkingUnexpectedSignOut = false;
   String? _validatedUserId;
   String? _restoringUserId;
+  String? _restoreError;
 
   @override
   void initState() {
     super.initState();
-    _checkDanglingRecoverySession();
+    _initStartupGate();
+  }
+
+  Future<void> _initStartupGate() async {
+    await _checkDanglingRecoverySession();
+    if (!mounted) return;
     _setupDeepLinks();
     if (AppEnvironment.cloudConfigured) {
       final currentSession = Supabase.instance.client.auth.currentSession;
@@ -193,7 +199,12 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
     final currentUserId = Supabase.instance.client.auth.currentUser?.id;
     if (currentUserId != userId) return;
 
-    if (mounted) setState(() => _restoringUserId = userId);
+    if (mounted) {
+      setState(() {
+        _restoringUserId = userId;
+        _restoreError = null;
+      });
+    }
     try {
       await ref
           .read(syncWorkerProvider)
@@ -215,13 +226,24 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
           setState(() {
             _validatedUserId = userId;
             _restoringUserId = null;
+            _restoreError = null;
           });
         }
+      } else {
+        if (mounted) setState(() => _restoringUserId = null);
       }
-    } catch (_) {
+    } catch (e) {
       // restoreAccount keeps local data available when the network is down.
       // Do not expose a session unless the account-specific restore completed.
-      if (mounted) setState(() => _restoringUserId = null);
+      if (mounted) {
+        setState(() {
+          _restoringUserId = null;
+          _restoreError = _cleanErrorMessage(
+            e,
+            'Failed to load account workspace',
+          );
+        });
+      }
     }
   }
 
@@ -235,6 +257,7 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
         // App was closed or killed while in password recovery. Force the
         // session back to the auth screen, but preserve offline financial data.
         await storage.delete(key: 'onebill.auth.in_password_recovery');
+        _hadAuthenticatedSession = false;
         ref.read(isSigningOutProvider.notifier).state = true;
         try {
           await ref.read(notificationServiceProvider).cancelAll();
@@ -242,9 +265,13 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
         try {
           await ref.read(authServiceProvider).signOut();
         } catch (_) {}
+        try {
+          await ref.read(securityServiceProvider).clearPin();
+        } catch (_) {}
         ref.read(isPasswordRecoveryProvider.notifier).state = false;
         ref.read(passwordRecoveryErrorProvider.notifier).state = null;
         ref.read(passwordRecoveryUriProvider.notifier).state = null;
+        ref.read(isSigningOutProvider.notifier).state = false;
         ref.invalidate(authSessionProvider);
         ref.invalidate(sessionProvider);
       }
@@ -337,14 +364,16 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
   }
 
   Future<void> _handleUri(Uri uri) async {
-    final fragment = uri.fragment;
-    final query = uri.queryParameters;
-    var fragmentParams = <String, String>{};
-    if (fragment.isNotEmpty) {
-      try {
-        fragmentParams = Uri.splitQueryString(fragment);
-      } catch (_) {}
-    }
+    Map<String, String> query = const {};
+    try {
+      query = uri.queryParameters;
+    } catch (_) {}
+    Map<String, String> fragmentParams = const {};
+    try {
+      if (uri.hasFragment && uri.fragment.isNotEmpty) {
+        fragmentParams = Uri.splitQueryString(uri.fragment);
+      }
+    } catch (_) {}
 
     final error = query['error'] ?? fragmentParams['error'];
     final errorDesc =
@@ -357,10 +386,20 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
         uri.host == 'reset-password' ||
         uri.path.contains('reset-password') ||
         uri.fragment.contains('type=recovery') ||
-        uri.queryParameters['type'] == 'recovery' ||
+        query['type'] == 'recovery' ||
         (error != null &&
             (uri.path.contains('reset-password') ||
                 uri.host == 'reset-password'));
+
+    final isLoginCallback =
+        uri.host == 'login-callback' ||
+        uri.path.contains('login-callback');
+
+    if (isLoginCallback && AppEnvironment.cloudConfigured) {
+      try {
+        await Supabase.instance.client.auth.getSessionFromUrl(uri);
+      } catch (_) {}
+    }
 
     final email = query['email'] ?? fragmentParams['email'];
     if (email != null && email.isNotEmpty) {
@@ -414,6 +453,24 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
       if (auth.isLoading) return const _LoadingScreen();
       if (auth.valueOrNull == null) return const _AuthScreen();
       final authenticatedUserId = auth.valueOrNull!.user.id;
+      if (_restoreError != null && _validatedUserId != authenticatedUserId) {
+        return _ErrorScreen(
+          message: _restoreError!,
+          onRetry: () => _restoreForUser(authenticatedUserId),
+          onSignOut: () async {
+            ref.read(isSigningOutProvider.notifier).state = true;
+            try {
+              await ref.read(authServiceProvider).signOut();
+            } catch (_) {}
+            try {
+              await ref.read(securityServiceProvider).clearPin();
+            } catch (_) {}
+            ref.read(isSigningOutProvider.notifier).state = false;
+            ref.invalidate(sessionProvider);
+            ref.invalidate(authSessionProvider);
+          },
+        );
+      }
       if (_validatedUserId != authenticatedUserId ||
           _restoringUserId == authenticatedUserId) {
         return const _LoadingScreen();
@@ -547,7 +604,9 @@ class _ResetPasswordScreenState extends ConsumerState<_ResetPasswordScreen> {
     super.initState();
     _emailController.text =
         ref.read(lastAuthEmailProvider) ??
-        Supabase.instance.client.auth.currentUser?.email ??
+        (AppEnvironment.cloudConfigured
+            ? Supabase.instance.client.auth.currentUser?.email
+            : null) ??
         '';
     if (AppEnvironment.cloudConfigured) {
       _authSub = Supabase.instance.client.auth.onAuthStateChange.listen((data) {
@@ -564,19 +623,21 @@ class _ResetPasswordScreenState extends ConsumerState<_ResetPasswordScreen> {
   }
 
   Future<void> _checkRecoverySession() async {
-    // 1. If Supabase already has an active session
-    if (Supabase.instance.client.auth.currentSession != null) {
+    if (!AppEnvironment.cloudConfigured) {
       if (mounted) {
         setState(() {
           _validatingSession = false;
-          _authErrorDetails = null;
-          _resetEmailSent = false;
+          _authErrorDetails = const AuthErrorDetails(
+            type: AuthErrorType.somethingWentWrong,
+            title: 'Cloud not configured',
+            message: 'Cloud authentication is not enabled for this build.',
+          );
         });
       }
       return;
     }
 
-    // 2. Check if deep link brought an explicit error parameter (e.g. otp_expired, access_denied)
+    // 1. Check if deep link brought an explicit error parameter (e.g. otp_expired, access_denied)
     final passedError = ref.read(passwordRecoveryErrorProvider);
     if (passedError != null && passedError.isNotEmpty) {
       if (mounted) {
@@ -589,9 +650,9 @@ class _ResetPasswordScreenState extends ConsumerState<_ResetPasswordScreen> {
       return;
     }
 
-    // 3. Hydrate session from recovery URI
+    // 2. Hydrate session from recovery URI
     final uri = ref.read(passwordRecoveryUriProvider);
-    if (uri != null && AppEnvironment.cloudConfigured) {
+    if (uri != null) {
       try {
         await Supabase.instance.client.auth.getSessionFromUrl(uri);
       } catch (_) {}
@@ -600,12 +661,16 @@ class _ResetPasswordScreenState extends ConsumerState<_ResetPasswordScreen> {
       if (Supabase.instance.client.auth.currentSession == null) {
         try {
           final fragment = uri.fragment;
-          final fragmentParams = fragment.isNotEmpty
-              ? Uri.splitQueryString(fragment)
-              : <String, String>{};
+          Map<String, String> fragmentParams = const {};
+          if (fragment.isNotEmpty) {
+            try {
+              fragmentParams = Uri.splitQueryString(fragment);
+            } catch (_) {}
+          }
+          final query = uri.queryParameters;
           final refreshToken =
               fragmentParams['refresh_token'] ??
-              uri.queryParameters['refresh_token'];
+              query['refresh_token'];
           if (refreshToken != null && refreshToken.isNotEmpty) {
             await Supabase.instance.client.auth.setSession(refreshToken);
           }
@@ -622,6 +687,18 @@ class _ResetPasswordScreenState extends ConsumerState<_ResetPasswordScreen> {
         }
         return;
       }
+    }
+
+    // 3. Check if Supabase already has an active session from recovery
+    if (Supabase.instance.client.auth.currentSession != null) {
+      if (mounted) {
+        setState(() {
+          _validatingSession = false;
+          _authErrorDetails = null;
+          _resetEmailSent = false;
+        });
+      }
+      return;
     }
 
     // 4. Poll for up to 3 seconds for background hydration
@@ -750,7 +827,9 @@ class _ResetPasswordScreenState extends ConsumerState<_ResetPasswordScreen> {
         _tr(context, 'Password updated successfully! Welcome back.'),
       );
 
-      final email = Supabase.instance.client.auth.currentUser?.email;
+      final email = AppEnvironment.cloudConfigured
+          ? Supabase.instance.client.auth.currentUser?.email
+          : null;
       if (email != null && email.isNotEmpty) {
         await AppCredentialManager.instance.saveCredential(
           email: email,
@@ -806,9 +885,10 @@ class _ResetPasswordScreenState extends ConsumerState<_ResetPasswordScreen> {
       await ref.read(authServiceProvider).signOut();
     } catch (_) {}
 
-    // 5. Reset security lock authenticated state
+    // 5. Reset security lock authenticated state and clear PIN
     try {
       await ref.read(securityServiceProvider).markAuthenticated();
+      await ref.read(securityServiceProvider).clearPin();
     } catch (_) {}
 
     // 6. Reset password recovery state
@@ -1247,7 +1327,7 @@ class _AuthScreenState extends ConsumerState<_AuthScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (mounted) {
         final savedEmail =
             ref.read(passwordResetSentEmailProvider) ??
@@ -1256,6 +1336,18 @@ class _AuthScreenState extends ConsumerState<_AuthScreen> {
             savedEmail.isNotEmpty &&
             _email.text.isEmpty) {
           _email.text = savedEmail;
+        }
+        if (_email.text.isEmpty && _password.text.isEmpty) {
+          try {
+            final cred =
+                await AppCredentialManager.instance.getSavedCredential();
+            if (cred != null && mounted) {
+              setState(() {
+                _email.text = cred.email;
+                _password.text = cred.password;
+              });
+            }
+          } catch (_) {}
         }
       }
     });
@@ -1346,7 +1438,33 @@ class _AuthScreenState extends ConsumerState<_AuthScreen> {
     try {
       final auth = ref.read(authServiceProvider);
       if (_registering) {
-        await auth.register(email: email, password: password);
+        final hasSession = await auth.register(email: email, password: password);
+        if (!hasSession) {
+          if (mounted) {
+            await showDialog<void>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: Text(_tr(ctx, 'Check your email')),
+                content: Text(
+                  _tr(
+                    ctx,
+                    'We sent a verification link to your email. Please verify your email address to sign in.',
+                  ),
+                ),
+                actions: [
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: Text(_tr(ctx, 'OK')),
+                  ),
+                ],
+              ),
+            );
+            setState(() {
+              _registering = false;
+            });
+          }
+          return;
+        }
       } else {
         await auth.signIn(email: email, password: password);
       }
@@ -1399,6 +1517,13 @@ class _AuthScreenState extends ConsumerState<_AuthScreen> {
           _isGoogleAuthPending = false;
           _authErrorDetails = AuthErrorDetails.fromError(error);
           _submitting = false;
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _isGoogleAuthPending = false;
         });
       }
     }
@@ -2158,6 +2283,40 @@ class _WorkspaceSetupScreenState extends ConsumerState<_WorkspaceSetupScreen> {
     }
   }
 
+  Future<void> _retryRestore() async {
+    setState(() {
+      _restoring = true;
+      _restoreError = null;
+    });
+    try {
+      await ref.read(syncWorkerProvider).restoreAccount();
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _restoreError = _cleanErrorMessage(
+            error,
+            'Could not restore cloud data',
+          );
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _restoring = false);
+    }
+  }
+
+  Future<void> _signOut() async {
+    ref.read(isSigningOutProvider.notifier).state = true;
+    try {
+      await ref.read(authServiceProvider).signOut();
+    } catch (_) {}
+    try {
+      await ref.read(securityServiceProvider).clearPin();
+    } catch (_) {}
+    ref.read(isSigningOutProvider.notifier).state = false;
+    ref.invalidate(sessionProvider);
+    ref.invalidate(authSessionProvider);
+  }
+
   Future<void> _create() async {
     if (!_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
@@ -2249,10 +2408,24 @@ class _WorkspaceSetupScreenState extends ConsumerState<_WorkspaceSetupScreen> {
       );
     }
     return Scaffold(
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        actions: [
+          if (AppEnvironment.cloudConfigured &&
+              ref.watch(authSessionProvider).valueOrNull != null)
+            IconButton(
+              icon: const Icon(Icons.logout_rounded),
+              tooltip: _tr(context, 'Sign Out'),
+              onPressed: _signOut,
+            ),
+        ],
+      ),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 440),
               child: Form(
@@ -2307,13 +2480,34 @@ class _WorkspaceSetupScreenState extends ConsumerState<_WorkspaceSetupScreen> {
                           ),
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        child: Text(
-                          _restoreError!,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: theme.colorScheme.onErrorContainer,
-                            fontSize: 13,
-                          ),
+                        child: Column(
+                          children: [
+                            Text(
+                              _restoreError!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: theme.colorScheme.onErrorContainer,
+                                fontSize: 13,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                OutlinedButton.icon(
+                                  onPressed: _retryRestore,
+                                  icon: const Icon(Icons.refresh, size: 16),
+                                  label: Text(_tr(context, 'Retry')),
+                                ),
+                                const SizedBox(width: 8),
+                                TextButton.icon(
+                                  onPressed: _signOut,
+                                  icon: const Icon(Icons.logout, size: 16),
+                                  label: Text(_tr(context, 'Sign Out')),
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -2480,6 +2674,11 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
   var _lockChecking = true;
   var _locked = false;
   var _biometricEnabled = false;
+  var _pinEnabled = false;
+  var _cachedLockTimeout = const Duration(seconds: 120);
+  DateTime? _backgroundedAt;
+  (String, String?)? _pendingNotificationPayload;
+  bool _permissionExplainerShown = false;
   String? _unlockError;
   final _lockPin = TextEditingController();
   bool _checkingPin = false;
@@ -2497,7 +2696,13 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
         final notifService = ref.read(notificationServiceProvider);
         await notifService.init(
           onSelect: (payload, actionId) {
-            if (mounted) _handleNotificationPayload(payload, actionId);
+            if (mounted) {
+              if (_locked || _lockChecking) {
+                _pendingNotificationPayload = (payload, actionId);
+              } else {
+                _handleNotificationPayload(payload, actionId);
+              }
+            }
           },
         );
         final launchDetails = await notifService.getLaunchDetails();
@@ -2506,17 +2711,24 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
             launchDetails.notificationResponse != null) {
           final res = launchDetails.notificationResponse!;
           if (res.payload != null && mounted) {
-            _handleNotificationPayload(res.payload!, res.actionId);
+            if (_locked || _lockChecking) {
+              _pendingNotificationPayload = (res.payload!, res.actionId);
+            } else {
+              _handleNotificationPayload(res.payload!, res.actionId);
+            }
           }
         }
         await notifService.reconcileAllReminders();
-        if (mounted) {
+        if (mounted && !_locked && !_lockChecking) {
+          _permissionExplainerShown = true;
           await notifService.requestPermissionWithExplainer(context);
         }
       } catch (_) {}
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_maybeShowLocalFirstOnboarding());
+      if (!_locked && !_lockChecking) {
+        unawaited(_maybeShowLocalFirstOnboarding());
+      }
     });
     if (AppEnvironment.cloudConfigured) {
       _subscribeToSyncQueue(widget.session.activeBusinessId);
@@ -2536,6 +2748,24 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
         (_) => _syncNow(),
       );
     }
+  }
+
+  void _onUnlocked() {
+    setState(() {
+      _locked = false;
+      _lockPin.clear();
+      _unlockError = null;
+    });
+    if (_pendingNotificationPayload != null) {
+      final payload = _pendingNotificationPayload!;
+      _pendingNotificationPayload = null;
+      _handleNotificationPayload(payload.$1, payload.$2);
+    }
+    if (!_permissionExplainerShown && mounted) {
+      _permissionExplainerShown = true;
+      ref.read(notificationServiceProvider).requestPermissionWithExplainer(context);
+    }
+    unawaited(_maybeShowLocalFirstOnboarding());
   }
 
   Future<void> _maybeShowLocalFirstOnboarding() async {
@@ -2768,6 +2998,7 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      _backgroundedAt = DateTime.now().toUtc();
       security.markBackgrounded();
     }
     if (state == AppLifecycleState.resumed) {
@@ -2777,6 +3008,15 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
       // This is account-scoped inside NotificationService and does not block
       // the app-lock flow.
       unawaited(_refreshNotificationsOnResume());
+      if (_pinEnabled && _backgroundedAt != null) {
+        if (DateTime.now().toUtc().difference(_backgroundedAt!) >=
+            _cachedLockTimeout) {
+          // Synchronously lock on resume so financial figures are never exposed
+          setState(() {
+            _locked = true;
+          });
+        }
+      }
       security.shouldLockOnResume().then((shouldLock) {
         if (shouldLock &&
             mounted &&
@@ -2802,9 +3042,11 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
     final service = ref.read(securityServiceProvider);
     bool enabled = false;
     bool biometric = false;
+    Duration timeout = const Duration(seconds: 120);
     try {
       enabled = await service.isPinEnabled();
       biometric = await service.isBiometricEnabled();
+      timeout = await service.lockTimeout();
     } catch (_) {
       if (mounted) {
         setState(() => _lockChecking = false);
@@ -2825,6 +3067,8 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
     setState(() {
       _lockChecking = false;
       _biometricEnabled = biometric;
+      _pinEnabled = enabled;
+      _cachedLockTimeout = timeout;
       if (enabled && (lockIfEnabled || !_locked)) _locked = true;
     });
     if (enabled &&
@@ -2852,7 +3096,7 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
         );
     if (ok && mounted && !_isSigningOut && !ref.read(isSigningOutProvider)) {
       await ref.read(securityServiceProvider).markAuthenticated();
-      setState(() => _locked = false);
+      _onUnlocked();
     }
   }
 
@@ -2867,7 +3111,7 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
       if (await ref.read(securityServiceProvider).verifyPin(value)) {
         if (!mounted) return;
         await ref.read(securityServiceProvider).markAuthenticated();
-        setState(() => _locked = false);
+        _onUnlocked();
         return;
       }
       if (mounted) {
@@ -2899,6 +3143,34 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
       }
     } finally {
       if (mounted) setState(() => _checkingPin = false);
+    }
+  }
+
+  Future<void> _handleForgotPin() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(_tr(ctx, 'Forgot App Lock PIN?')),
+        content: Text(
+          _tr(
+            ctx,
+            'To reset your App Lock PIN, sign out and sign in again with your account credentials. Your local business data is preserved and will be restored when you sign in.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(_tr(ctx, 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(_tr(ctx, 'Sign Out & Reset PIN')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await _confirmSignOut(context, ref, skipSecurityAuth: true);
     }
   }
 
@@ -2966,125 +3238,150 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     if (_locked) {
-      return Scaffold(
-        appBar: AppBar(
-          automaticallyImplyLeading: false,
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          actions: [
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: PopupMenuButton<String>(
-                icon: const Icon(Icons.language_rounded),
-                tooltip: _tr(context, 'Language'),
-                onSelected: (code) {
-                  ref.read(appLanguageProvider.notifier).setLanguage(code);
-                  final session = ref.read(sessionProvider).valueOrNull;
-                  if (session != null) {
-                    ref
-                        .read(businessRepositoryProvider)
-                        .updateSessionLanguage(
-                          sessionId: session.id,
-                          languageCode: code,
-                        );
-                  }
-                },
-                itemBuilder: (context) => const [
-                  PopupMenuItem(value: 'en', child: Text('English')),
-                  PopupMenuItem(value: 'hi', child: Text('हिन्दी (Hindi)')),
-                  PopupMenuItem(value: 'te', child: Text('తెలుగు (Telugu)')),
-                ],
-              ),
-            ),
-          ],
-        ),
-        body: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.lock_outline, size: 52),
-              const SizedBox(height: 12),
-              Text(
-                _tr(context, 'Unlock OneBill'),
-                style: Theme.of(
-                  context,
-                ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                width: 260,
-                child: TextField(
-                  controller: _lockPin,
-                  autofocus: true,
-                  obscureText: true,
-                  keyboardType: TextInputType.number,
-                  maxLength: 6,
-                  textAlign: TextAlign.center,
-                  decoration: InputDecoration(
-                    labelText: _tr(context, 'Enter PIN'),
-                  ),
-                  onChanged: _onLockPinChanged,
-                  onSubmitted: (_) => _unlock(),
-                ),
-              ),
-              FilledButton.icon(
-                onPressed: _checkingPin ? null : _unlock,
-                icon: const Icon(Icons.lock_open),
-                label: Text(
-                  _checkingPin
-                      ? _tr(context, 'Checking...')
-                      : _tr(context, 'Unlock with PIN'),
-                ),
-              ),
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 280),
-                child: _unlockError == null
-                    ? const SizedBox(height: 24)
-                    : Padding(
-                        padding: const EdgeInsets.only(top: 12),
-                        child: Text(
-                          _unlockError!,
-                          key: ValueKey(_unlockError),
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                          ),
-                        ),
-                      ),
-              ),
-              const SizedBox(height: 12),
-              if (_biometricEnabled)
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    final ok = await ref
-                        .read(securityServiceProvider)
-                        .authenticateBiometrics(
-                          reason: _tr(
-                            context,
-                            'Authenticate to unlock OneBill',
-                          ),
-                        );
-                    if (ok && mounted) {
-                      await ref
-                          .read(securityServiceProvider)
-                          .markAuthenticated();
-                      setState(() => _locked = false);
-                    } else if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            _tr(
-                              context,
-                              'Biometric authentication was cancelled or unavailable.',
-                            ),
-                          ),
-                        ),
-                      );
+      return PopScope<void>(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _handleBackPressed();
+        },
+        child: Scaffold(
+          appBar: AppBar(
+            automaticallyImplyLeading: false,
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            actions: [
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: PopupMenuButton<String>(
+                  icon: const Icon(Icons.language_rounded),
+                  tooltip: _tr(context, 'Language'),
+                  onSelected: (code) {
+                    ref.read(appLanguageProvider.notifier).setLanguage(code);
+                    final session = ref.read(sessionProvider).valueOrNull;
+                    if (session != null) {
+                      ref
+                          .read(businessRepositoryProvider)
+                          .updateSessionLanguage(
+                            sessionId: session.id,
+                            languageCode: code,
+                          );
                     }
                   },
-                  icon: const Icon(Icons.fingerprint),
-                  label: Text(_tr(context, 'Use Biometric')),
+                  itemBuilder: (context) => const [
+                    PopupMenuItem(value: 'en', child: Text('English')),
+                    PopupMenuItem(value: 'hi', child: Text('हिन्दी (Hindi)')),
+                    PopupMenuItem(value: 'te', child: Text('తెలుగు (Telugu)')),
+                  ],
                 ),
+              ),
             ],
+          ),
+          body: SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 16,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.lock_outline, size: 52),
+                    const SizedBox(height: 12),
+                    Text(
+                      _tr(context, 'Unlock OneBill'),
+                      style: Theme.of(
+                        context,
+                      ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: 260,
+                      child: TextField(
+                        controller: _lockPin,
+                        autofocus: true,
+                        obscureText: true,
+                        keyboardType: TextInputType.number,
+                        maxLength: 6,
+                        textAlign: TextAlign.center,
+                        decoration: InputDecoration(
+                          labelText: _tr(context, 'Enter PIN'),
+                        ),
+                        onChanged: _onLockPinChanged,
+                        onSubmitted: (_) => _unlock(),
+                      ),
+                    ),
+                    FilledButton.icon(
+                      onPressed: _checkingPin ? null : _unlock,
+                      icon: const Icon(Icons.lock_open),
+                      label: Text(
+                        _checkingPin
+                            ? _tr(context, 'Checking...')
+                            : _tr(context, 'Unlock with PIN'),
+                      ),
+                    ),
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 280),
+                      child: _unlockError == null
+                          ? const SizedBox(height: 24)
+                          : Padding(
+                              padding: const EdgeInsets.only(top: 12),
+                              child: Text(
+                                _unlockError!,
+                                key: ValueKey(_unlockError),
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
+                              ),
+                            ),
+                    ),
+                    const SizedBox(height: 12),
+                    if (_biometricEnabled) ...[
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final ok = await ref
+                              .read(securityServiceProvider)
+                              .authenticateBiometrics(
+                                reason: _tr(
+                                  context,
+                                  'Authenticate to unlock OneBill',
+                                ),
+                              );
+                          if (ok && mounted) {
+                            await ref
+                                .read(securityServiceProvider)
+                                .markAuthenticated();
+                            _onUnlocked();
+                          } else if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  _tr(
+                                    context,
+                                    'Biometric authentication was cancelled or unavailable.',
+                                  ),
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.fingerprint),
+                        label: Text(_tr(context, 'Use Biometric')),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    TextButton(
+                      onPressed: _handleForgotPin,
+                      child: Text(
+                        _tr(context, 'Forgot PIN?'),
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       );
@@ -3465,7 +3762,11 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
       );
   }
 
-  Future<void> _confirmSignOut(BuildContext context, WidgetRef ref) async {
+  Future<void> _confirmSignOut(
+    BuildContext context,
+    WidgetRef ref, {
+    bool skipSecurityAuth = false,
+  }) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -3493,8 +3794,12 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
     final security = ref.read(securityServiceProvider);
     final isLockEnabled = await security.isPinEnabled();
     if (!context.mounted) return;
-    if (isLockEnabled) {
-      final authenticated = await _authenticateForSecurity(context, ref);
+    if (isLockEnabled && !skipSecurityAuth) {
+      final authenticated = await _authenticateForSecurity(
+        context,
+        ref,
+        reason: _tr(context, 'Confirm identity to sign out of OneBill'),
+      );
       if (!authenticated) {
         if (mounted) setState(() => _isSigningOut = false);
         if (context.mounted) {
@@ -3728,7 +4033,11 @@ Future<void> _configurePin(BuildContext context, WidgetRef ref) async {
   }
   if (!context.mounted) return;
   if (enabled) {
-    final authenticated = await _authenticateForSecurity(context, ref);
+    final authenticated = await _authenticateForSecurity(
+      context,
+      ref,
+      reason: _tr(context, 'Confirm identity to modify App Lock'),
+    );
     if (!authenticated || !context.mounted) return;
     await Future<void>.delayed(Duration.zero);
     if (!context.mounted) return;
@@ -3752,19 +4061,20 @@ Future<void> _configurePin(BuildContext context, WidgetRef ref) async {
 
 Future<bool> _authenticateForSecurity(
   BuildContext context,
-  WidgetRef ref,
-) async {
+  WidgetRef ref, {
+  String? reason,
+}) async {
   final service = ref.read(securityServiceProvider);
-  final signOutReason = _tr(context, 'Confirm identity to sign out of OneBill');
+  final authReason = reason ?? _tr(context, 'Confirm identity to proceed');
   if (await service.isBiometricEnabled() &&
-      await service.authenticateBiometrics(reason: signOutReason)) {
+      await service.authenticateBiometrics(reason: authReason)) {
     await service.markAuthenticated();
     return true;
   }
   if (!context.mounted) return false;
   final result = await showDialog<bool>(
     context: context,
-    builder: (_) => const _ConfirmPinDialog(),
+    builder: (_) => _ConfirmPinDialog(reason: authReason),
   );
   if (result == true) {
     await service.markAuthenticated();
@@ -3956,7 +4266,8 @@ class _PinSetupDialogState extends ConsumerState<_PinSetupDialog> {
 }
 
 class _ConfirmPinDialog extends ConsumerStatefulWidget {
-  const _ConfirmPinDialog();
+  const _ConfirmPinDialog({this.reason});
+  final String? reason;
   @override
   ConsumerState<_ConfirmPinDialog> createState() => _ConfirmPinDialogState();
 }
@@ -4011,7 +4322,7 @@ class _ConfirmPinDialogState extends ConsumerState<_ConfirmPinDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text(_tr(context, 'Confirm your PIN')),
+    title: Text(widget.reason ?? _tr(context, 'Confirm your PIN')),
     content: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -13060,23 +13371,74 @@ class _LoadingScreen extends StatelessWidget {
 }
 
 class _ErrorScreen extends StatelessWidget {
-  const _ErrorScreen({required this.message});
+  const _ErrorScreen({
+    required this.message,
+    this.onRetry,
+    this.onSignOut,
+  });
   final String message;
+  final VoidCallback? onRetry;
+  final VoidCallback? onSignOut;
+
   @override
-  Widget build(BuildContext context) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.error_outline_rounded,
-            size: 48,
-            color: Theme.of(context).colorScheme.error,
+  Widget build(BuildContext context) => Scaffold(
+    body: SafeArea(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(28),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.error_outline_rounded,
+                  size: 56,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  _tr(context, 'Unable to Load Workspace'),
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                if (onRetry != null || onSignOut != null) ...[
+                  const SizedBox(height: 24),
+                  if (onRetry != null)
+                    FilledButton.icon(
+                      onPressed: onRetry,
+                      icon: const Icon(Icons.refresh),
+                      label: Text(_tr(context, 'Retry')),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(48),
+                      ),
+                    ),
+                  if (onSignOut != null) ...[
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: onSignOut,
+                      icon: const Icon(Icons.logout),
+                      label: Text(_tr(context, 'Sign Out')),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(48),
+                      ),
+                    ),
+                  ],
+                ],
+              ],
+            ),
           ),
-          const SizedBox(height: 12),
-          Text(message, textAlign: TextAlign.center),
-        ],
+        ),
       ),
     ),
   );

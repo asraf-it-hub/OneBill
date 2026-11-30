@@ -20,7 +20,9 @@ class SupabaseAuthService {
   Session? get currentSession => _client.auth.currentSession;
   Stream<AuthState> get authStateChanges => _client.auth.onAuthStateChange;
 
-  Future<void> register({
+  /// Registers a new user. Returns true if a session was created immediately,
+  /// or false if email confirmation is required before signing in.
+  Future<bool> register({
     required String email,
     required String password,
   }) async {
@@ -32,8 +34,9 @@ class SupabaseAuthService {
       throw StateError('Account registration could not be completed.');
     }
     if (result.session == null) {
-      await signIn(email: email, password: password);
+      return false; // Email confirmation required by Supabase
     }
+    return true;
   }
 
   Future<void> signIn({required String email, required String password}) async {
@@ -50,18 +53,6 @@ class SupabaseAuthService {
   Future<void> resetPassword({required String email}) async {
     final cleanEmail = email.trim();
     if (cleanEmail.isEmpty) return;
-
-    // OWASP Anti-Enumeration: Verify user silently if RPC exists, but do not
-    // reveal whether the account exists to attackers.
-    try {
-      final result = await _client.rpc(
-        'check_user_exists',
-        params: {'p_email': cleanEmail},
-      );
-      if (result == false) {
-        return;
-      }
-    } catch (_) {}
 
     await _client.auth.resetPasswordForEmail(
       cleanEmail,
