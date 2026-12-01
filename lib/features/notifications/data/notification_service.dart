@@ -319,6 +319,9 @@ class NotificationService {
 
   Future<void> reconcileInvoice(String invoiceId) async {
     if (!_isAuthenticated()) return;
+    if (!_initialized) {
+      await init();
+    }
     try {
       final invoice = await (_db.select(
         _db.invoices,
@@ -587,6 +590,9 @@ class NotificationService {
 
   Future<void> reconcileAllReminders() async {
     if (!_isAuthenticated()) return;
+    if (!_initialized) {
+      await init();
+    }
     _refreshLocalTimezone();
     try {
       // Scope reminder reconciliation to the currently selected local account.
@@ -1379,6 +1385,9 @@ class NotificationService {
     String? actionLabel,
   }) async {
     try {
+      if (!_initialized) {
+        await init();
+      }
       final lang = await _getLanguageCode();
       final notifTitle = title ?? trLang('OneBill Notifications', lang);
       final notifBody =
@@ -1388,25 +1397,29 @@ class NotificationService {
         'test_${DateTime.now().millisecondsSinceEpoch}',
       );
 
-      await _plugin.show(
-        notifId,
-        notifTitle,
-        notifBody,
-        NotificationDetails(
-          android: _buildAndroidDetails(
-            channelId: NotificationChannels.reminders,
-            channelName: 'Payment & Invoice Reminders',
-            actions: [
-              AndroidNotificationAction(
-                NotificationActionKeys.viewInvoice,
-                notifAction,
-                showsUserInterface: true,
-              ),
-            ],
+      try {
+        await _plugin.show(
+          notifId,
+          notifTitle,
+          notifBody,
+          NotificationDetails(
+            android: _buildAndroidDetails(
+              channelId: NotificationChannels.reminders,
+              channelName: 'Payment & Invoice Reminders',
+              actions: [
+                AndroidNotificationAction(
+                  NotificationActionKeys.viewInvoice,
+                  notifAction,
+                  showsUserInterface: true,
+                ),
+              ],
+            ),
           ),
-        ),
-        payload: '{"action":"test"}',
-      );
+          payload: '{"action":"test"}',
+        );
+      } catch (error) {
+        _logNotificationError('test notification OS show', error);
+      }
 
       await _repository.addNotification(
         id: 'test_${DateTime.now().millisecondsSinceEpoch}',
