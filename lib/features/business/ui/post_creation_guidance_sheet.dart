@@ -42,10 +42,6 @@ class PostCreationGuidanceSheet extends ConsumerWidget {
           if (business.upiId != null && business.upiId!.trim().isNotEmpty) {
             completedCount++;
           }
-          if (business.paymentQrImage != null &&
-              business.paymentQrImage!.trim().isNotEmpty) {
-            completedCount++;
-          }
           if (business.gstin != null && business.gstin!.trim().isNotEmpty) {
             completedCount++;
           }

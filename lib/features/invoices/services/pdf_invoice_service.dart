@@ -221,7 +221,7 @@ class PdfInvoiceService {
     final logoImage = await _loadMemoryImage(business.logoImage);
 
     // Load UPI QR image if present locally or as Base64 data URI
-    final qrImage = await _loadMemoryImage(business.paymentQrImage);
+    const pw.MemoryImage? qrImage = null;
     final upiUrl = (business.upiId != null && business.upiId!.trim().isNotEmpty)
         ? 'upi://pay?pa=${Uri.encodeComponent(business.upiId!.trim())}&pn=${Uri.encodeComponent(business.upiName?.trim().isNotEmpty == true ? business.upiName!.trim() : business.name)}&cu=INR${balance > 0 ? '&am=${(balance / 100).toStringAsFixed(2)}' : ''}'
         : null;
@@ -963,7 +963,7 @@ class PdfInvoiceService {
     final isPartiallyPaid = invoice.paidPaise > 0 && balance > 0;
 
     final logoImage = await _loadMemoryImage(business.logoImage);
-    final qrImage = await _loadMemoryImage(business.paymentQrImage);
+    const pw.MemoryImage? qrImage = null;
     final receiptImage = await _loadMemoryImage(paperReceiptImage);
 
     final oneBillLogo = _cachedOneBillLogo;
