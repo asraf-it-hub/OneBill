@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest_all.dart' as tz;
@@ -249,11 +250,17 @@ class NotificationService {
         ),
       );
       if (shouldOpenSettings == true) {
-        final androidImpl = _plugin
-            .resolvePlatformSpecificImplementation<
-              AndroidFlutterLocalNotificationsPlugin
-            >();
-        await androidImpl?.requestNotificationsPermission();
+        try {
+          await MethodChannel(
+            'com.onebill.app/settings',
+          ).invokeMethod('openNotificationSettings');
+        } catch (_) {
+          final androidImpl = _plugin
+              .resolvePlatformSpecificImplementation<
+                AndroidFlutterLocalNotificationsPlugin
+              >();
+          await androidImpl?.requestNotificationsPermission();
+        }
       }
       return false;
     }
@@ -298,7 +305,12 @@ class NotificationService {
   }
 
   int _generateDeterministicId(String key) {
-    return (key.hashCode.abs()) % 2147483647;
+    var hash = 0x811c9dc5;
+    for (var i = 0; i < key.length; i++) {
+      hash ^= key.codeUnitAt(i);
+      hash = (hash * 0x01000193) & 0x7fffffff;
+    }
+    return hash == 0 ? 1 : hash;
   }
 
   Future<void> reconcileInvoice(String invoiceId) async {
@@ -503,6 +515,7 @@ class NotificationService {
       final snoozeTarget =
           targetDate ??
           DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 9, 0);
+      if (!snoozeTarget.isAfter(DateTime.now())) return;
       final notifId = _generateDeterministicId('${invoiceId}_snooze');
 
       final business = await (_db.select(
@@ -740,21 +753,17 @@ class NotificationService {
               payload: payload,
             );
 
-            await _repository.addNotification(
-              id: 'grouped_overdue_invoices',
-              businessId: primaryBizId,
-              category: NotificationCategories.paymentOverdue,
-              title: title,
-              body: body,
-              entityType: 'overdue_summary',
-              scheduledAt: target,
-              payloadJson: payload,
-            );
-
-            // Keep the signature as the current overdue-set marker for
-            // diagnostics and future deduplication. It no longer controls
-            // whether a notification is emitted immediately.
             if (settings.lastOverdueSignature != currentSignature) {
+              await _repository.addNotification(
+                id: 'grouped_overdue_invoices',
+                businessId: primaryBizId,
+                category: NotificationCategories.paymentOverdue,
+                title: title,
+                body: body,
+                entityType: 'overdue_summary',
+                scheduledAt: target,
+                payloadJson: payload,
+              );
               await _repository.updateSettings(
                 lastOverdueSignature: Value(currentSignature),
               );
@@ -934,7 +943,6 @@ class NotificationService {
             androidScheduleMode: await _scheduleMode(),
             uiLocalNotificationDateInterpretation:
                 UILocalNotificationDateInterpretation.absoluteTime,
-            matchDateTimeComponents: DateTimeComponents.time,
             payload: payload,
           );
         } else {
@@ -993,7 +1001,6 @@ class NotificationService {
             androidScheduleMode: await _scheduleMode(),
             uiLocalNotificationDateInterpretation:
                 UILocalNotificationDateInterpretation.absoluteTime,
-            matchDateTimeComponents: DateTimeComponents.dayOfWeekAndTime,
             payload: payload,
           );
         } else {
@@ -1044,7 +1051,6 @@ class NotificationService {
             androidScheduleMode: await _scheduleMode(),
             uiLocalNotificationDateInterpretation:
                 UILocalNotificationDateInterpretation.absoluteTime,
-            matchDateTimeComponents: DateTimeComponents.dayOfMonthAndTime,
             payload: payload,
           );
         } else {

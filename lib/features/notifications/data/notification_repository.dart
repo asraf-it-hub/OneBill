@@ -32,33 +32,63 @@ class NotificationRepository {
   }
 
   Stream<List<AppNotification>> watchNotifications({String? businessId}) {
-    final query = _db.select(_db.appNotifications);
-    final accountId = _signedInAccountId();
-    if (accountId == null) {
-      query.where((tbl) => tbl.accountId.isNull());
-    } else {
-      query.where((tbl) => tbl.accountId.equals(accountId));
+    final signedIn = _signedInAccountId();
+    if (signedIn != null) {
+      final query = _db.select(_db.appNotifications)
+        ..where((tbl) => tbl.accountId.equals(signedIn));
+      if (businessId != null && businessId.isNotEmpty) {
+        query.where((tbl) => tbl.businessId.equals(businessId));
+      }
+      query.orderBy([(tbl) => OrderingTerm.desc(tbl.createdAt)]);
+      return query.watch();
     }
-    if (businessId != null && businessId.isNotEmpty) {
-      query.where((tbl) => tbl.businessId.equals(businessId));
-    }
-    query.orderBy([(tbl) => OrderingTerm.desc(tbl.createdAt)]);
-    return query.watch();
+    return Stream.fromFuture(_accountIdForBusiness(businessId)).asyncExpand((
+      accountId,
+    ) {
+      final query = _db.select(_db.appNotifications);
+      if (accountId == null) {
+        query.where((tbl) => tbl.accountId.isNull());
+      } else {
+        query.where(
+          (tbl) => tbl.accountId.isNull() | tbl.accountId.equals(accountId),
+        );
+      }
+      if (businessId != null && businessId.isNotEmpty) {
+        query.where((tbl) => tbl.businessId.equals(businessId));
+      }
+      query.orderBy([(tbl) => OrderingTerm.desc(tbl.createdAt)]);
+      return query.watch();
+    });
   }
 
   Stream<int> watchUnreadCount({String? businessId}) {
-    final query = _db.select(_db.appNotifications)
-      ..where((tbl) => tbl.isRead.equals(false));
-    final accountId = _signedInAccountId();
-    if (accountId == null) {
-      query.where((tbl) => tbl.accountId.isNull());
-    } else {
-      query.where((tbl) => tbl.accountId.equals(accountId));
+    final signedIn = _signedInAccountId();
+    if (signedIn != null) {
+      final query = _db.select(_db.appNotifications)
+        ..where((tbl) => tbl.isRead.equals(false))
+        ..where((tbl) => tbl.accountId.equals(signedIn));
+      if (businessId != null && businessId.isNotEmpty) {
+        query.where((tbl) => tbl.businessId.equals(businessId));
+      }
+      return query.watch().map((list) => list.length);
     }
-    if (businessId != null && businessId.isNotEmpty) {
-      query.where((tbl) => tbl.businessId.equals(businessId));
-    }
-    return query.watch().map((list) => list.length);
+    return Stream.fromFuture(_accountIdForBusiness(businessId)).asyncExpand((
+      accountId,
+    ) {
+      final query = _db.select(_db.appNotifications)
+        ..where((tbl) => tbl.isRead.equals(false));
+      if (accountId == null) {
+        query.where((tbl) => tbl.accountId.isNull());
+      } else {
+        query.where(
+          (tbl) => tbl.accountId.isNull() | tbl.accountId.equals(accountId),
+        );
+      }
+      if (businessId != null && businessId.isNotEmpty) {
+        query.where((tbl) => tbl.businessId.equals(businessId));
+      }
+      return query.watch().map((list) => list.length);
+    });
   }
 
   Future<void> addNotification({

@@ -13970,12 +13970,13 @@ class _OverdueInvoiceCard extends ConsumerWidget {
                         color: daysOverdue > 0
                             ? theme.colorScheme.error
                             : theme.colorScheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w500,
+                        fontWeight: daysOverdue > 0
+                            ? FontWeight.w600
+                            : FontWeight.normal,
                       ),
                     ),
                   ],
                 ),
-                trailing: const Icon(Icons.chevron_right, size: 20),
               ),
             );
           },

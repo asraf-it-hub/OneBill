@@ -466,6 +466,13 @@ Future<void> showSnoozeBottomSheet(
                 pickedTime.hour,
                 pickedTime.minute,
               );
+              if (!target.isAfter(DateTime.now())) {
+                AppToast.showError(
+                  context,
+                  tr(context, 'Please choose a future time'),
+                );
+                return;
+              }
               await ref
                   .read(notificationServiceProvider)
                   .snoozeInvoiceReminder(invoiceId, target);

@@ -153,6 +153,10 @@ final Map<String, Map<String, String>> appTranslations = {
     'hi': 'कस्टम अनुस्मारक निर्धारित किया गया',
     'te': 'కస్టమ్ రిమైండర్ షెడ్యూల్ చేయబడింది',
   },
+  'Please choose a future time': {
+    'hi': 'कृपया भविष्य का समय चुनें',
+    'te': 'దయచేసి భవిష్యత్తు సమయాన్ని ఎంచుకోండి',
+  },
   'If an account exists for this email, password reset instructions have been sent.': {
     'hi':
         'यदि इस ईमेल के लिए कोई खाता मौजूद है, तो पासवर्ड रीसेट निर्देश भेज दिए गए हैं।',
@@ -2003,7 +2007,7 @@ final Map<String, Map<String, String>> appTranslations = {
   // Customer Info & Edit Customer Sheet
   'Mobile': {'hi': 'मोबाइल', 'te': 'మొబైల్'},
   'Outstanding': {'hi': 'बकाया', 'te': 'బకాయి'},
-  'Clear': {'hi': 'पूर्ण भुगतान (शून्य)', 'te': 'పూర్తి చెల్లింపు'},
+  'Clear': {'hi': 'साफ़ करें', 'te': 'క్లియర్ చేయండి'},
   'Email': {'hi': 'ईमेल', 'te': 'ఇమెయిల్'},
   'Notes': {'hi': 'नोट्स', 'te': 'గమనికలు'},
   'Edit customer': {'hi': 'ग्राहक संपादित करें', 'te': 'కస్టమర్‌ను సవరించండి'},
