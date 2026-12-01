@@ -4555,6 +4555,29 @@ class _OverdueInvoiceCard extends ConsumerWidget {
                             : FontWeight.normal,
                       ),
                     ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          onPressed: () {
+                            showModalBottomSheet<void>(
+                              context: context,
+                              isScrollControlled: true,
+                              builder: (_) => _RecordPaymentSheet(
+                                businessId: invoice.businessId,
+                                invoice: invoice,
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.payments_outlined, size: 16),
+                          label: Text(_tr(context, 'Record payment')),
+                        ),
+                      ],
+                    ),
                   ],
                 ),
               ),

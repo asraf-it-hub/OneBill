@@ -8,13 +8,12 @@ import 'package:flutter/material.dart'
         FontWeight,
         Offset,
         TextAlign,
-        TextDirection,
         TextPainter,
         TextSpan,
         TextStyle;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:intl/intl.dart' as intl;
+import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -145,7 +144,7 @@ class PdfInvoiceService {
           fontFamilyFallback: const ['NotoSansTelugu', 'NotoSansDevanagari', 'NotoSans'],
         ),
       ),
-      textDirection: TextDirection.ltr,
+      textDirection: ui.TextDirection.ltr,
       textAlign: textAlign == pw.TextAlign.right
           ? TextAlign.right
           : textAlign == pw.TextAlign.center
@@ -1415,7 +1414,7 @@ class PdfInvoiceService {
 }
 
 
-final _indianPdfIntFormat = intl.NumberFormat.decimalPattern('en_IN');
+final _indianPdfIntFormat = NumberFormat.decimalPattern('en_IN');
 
 String _money(int paise) {
   final sign = paise < 0 ? '-' : '';
