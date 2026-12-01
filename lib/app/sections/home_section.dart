@@ -241,7 +241,7 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
     final inv = await (db.select(
       db.invoices,
     )..where((i) => i.id.equals(invoiceId))).getSingleOrNull();
-    if (inv != null && mounted) {
+    if (inv != null && inv.deletedAt == null && mounted) {
       showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,

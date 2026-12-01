@@ -61,12 +61,7 @@ class NotificationService {
     }
   }
 
-  Future<void> init({
-    void Function(String payload, String? actionId)? onSelect,
-  }) async {
-    if (_initialized) return;
-    onNotificationSelect = onSelect;
-    tz.initializeTimeZones();
+  void _refreshLocalTimezone() {
     try {
       final timeZoneName = DateTime.now().timeZoneName;
       if (tz.timeZoneDatabase.locations.containsKey(timeZoneName)) {
@@ -91,6 +86,15 @@ class NotificationService {
         tz.setLocalLocation(tz.UTC);
       } catch (_) {}
     }
+  }
+
+  Future<void> init({
+    void Function(String payload, String? actionId)? onSelect,
+  }) async {
+    if (_initialized) return;
+    onNotificationSelect = onSelect;
+    tz.initializeTimeZones();
+    _refreshLocalTimezone();
 
     const androidSettings = AndroidInitializationSettings(
       '@mipmap/ic_launcher',
@@ -583,6 +587,7 @@ class NotificationService {
 
   Future<void> reconcileAllReminders() async {
     if (!_isAuthenticated()) return;
+    _refreshLocalTimezone();
     try {
       // Scope reminder reconciliation to the currently selected local account.
       // The database is shared across sign-in cycles, so querying every
