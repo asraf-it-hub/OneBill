@@ -14,6 +14,7 @@ import 'package:flutter/material.dart'
         TextStyle;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:intl/intl.dart' as intl;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -1414,10 +1415,14 @@ class PdfInvoiceService {
 }
 
 
+final _indianPdfIntFormat = intl.NumberFormat.decimalPattern('en_IN');
+
 String _money(int paise) {
   final sign = paise < 0 ? '-' : '';
   final absolute = paise.abs();
-  return '$sign Rs. ${absolute ~/ 100}.${(absolute % 100).toString().padLeft(2, '0')}';
+  final whole = _indianPdfIntFormat.format(absolute ~/ 100);
+  final frac = (absolute % 100).toString().padLeft(2, '0');
+  return '$sign Rs. $whole.$frac';
 }
 
 String _quantity(int milliunits) =>
