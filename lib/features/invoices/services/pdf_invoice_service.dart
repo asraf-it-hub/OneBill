@@ -172,7 +172,19 @@ class PdfInvoiceService {
     textPainter.dispose();
     final byteData = await img.toByteData(format: ui.ImageByteFormat.png);
     img.dispose();
-    final bytes = byteData!.buffer.asUint8List();
+    if (byteData == null) {
+      return pw.Text(
+        trimmed,
+        style: pw.TextStyle(
+          fontSize: fontSize,
+          fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+          fontStyle: italic ? pw.FontStyle.italic : pw.FontStyle.normal,
+          color: color,
+        ),
+        textAlign: textAlign,
+      );
+    }
+    final bytes = byteData.buffer.asUint8List();
 
     return pw.Image(
       pw.MemoryImage(bytes),

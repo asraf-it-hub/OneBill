@@ -175,23 +175,23 @@ class InvoiceRepository {
       throw ArgumentError('Receipt image reference is too long.');
     }
     final now = DateTime.now().toUtc();
-    final customer =
-        await (_database.select(_database.customers)..where(
-              (customer) =>
-                  customer.id.equals(customerId) &
-                  customer.businessId.equals(businessId) &
-                  customer.deletedAt.isNull(),
-            ))
-            .getSingleOrNull();
-    if (customer == null) {
-      throw StateError('Customer not found in the active business.');
-    }
     final subtotal = _sumLineItems(items);
     if (discountPaise > subtotal + interestPaise) {
       throw ArgumentError('Discount cannot make an invoice total negative.');
     }
     final invoiceId = _uuid.v4();
     await _database.transaction(() async {
+      final customer =
+          await (_database.select(_database.customers)..where(
+                (customer) =>
+                    customer.id.equals(customerId) &
+                    customer.businessId.equals(businessId) &
+                    customer.deletedAt.isNull(),
+              ))
+              .getSingleOrNull();
+      if (customer == null) {
+        throw StateError('Customer not found in the active business.');
+      }
       final invoiceNumber = await _getNextInvoiceNumber(businessId);
       await _database
           .into(_database.invoices)

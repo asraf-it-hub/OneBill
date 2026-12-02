@@ -265,8 +265,25 @@ class BackupService {
     const maxBytes = 50 * 1024 * 1024;
     const maxRecordsPerCollection = 100000;
     const maxStringLength = 10000;
-    if (utf8.encode(jsonStr).length > maxBytes) {
+    if (jsonStr.length > maxBytes) {
       throw const FormatException('Backup file is too large (maximum 50 MB).');
+    }
+    if (jsonStr.length * 3 > maxBytes) {
+      var byteCount = 0;
+      for (final rune in jsonStr.runes) {
+        byteCount += rune <= 0x7F
+            ? 1
+            : rune <= 0x7FF
+            ? 2
+            : rune <= 0xFFFF
+            ? 3
+            : 4;
+        if (byteCount > maxBytes) {
+          throw const FormatException(
+            'Backup file is too large (maximum 50 MB).',
+          );
+        }
+      }
     }
     dynamic decoded;
     try {

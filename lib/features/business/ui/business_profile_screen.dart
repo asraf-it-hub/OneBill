@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/localization/app_localizations.dart';
+import '../../../core/ui/app_toast.dart';
 import '../../../core/providers.dart';
 import 'confirm_delete_business_dialog.dart';
 
@@ -281,6 +282,7 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
 
       if (!isLogo) {
         final image = await decodeImageFromList(bytes);
+        image.dispose();
       }
 
       final appDir = await getApplicationDocumentsDirectory();
@@ -428,8 +430,9 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not save business profile: $e')),
+        AppToast.showError(
+          context,
+          tr(context, 'Could not save business profile. Please try again.'),
         );
       }
     } finally {

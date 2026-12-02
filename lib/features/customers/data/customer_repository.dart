@@ -31,22 +31,22 @@ class CustomerRepository {
     String? notes,
   }) async {
     final normalizedPhone = _normalizedPhone(phone);
-    final existing =
-        await (_database.select(_database.customers)..where(
-              (c) =>
-                  c.businessId.equals(businessId) &
-                  c.phone.equals(normalizedPhone) &
-                  c.deletedAt.isNull(),
-            ))
-            .getSingleOrNull();
-    if (existing != null) {
-      throw StateError(
-        'A customer with this mobile number already exists in this business.',
-      );
-    }
     final now = DateTime.now().toUtc();
     final id = _uuid.v4();
     await _database.transaction(() async {
+      final existing =
+          await (_database.select(_database.customers)..where(
+                (c) =>
+                    c.businessId.equals(businessId) &
+                    c.phone.equals(normalizedPhone) &
+                    c.deletedAt.isNull(),
+              ))
+              .getSingleOrNull();
+      if (existing != null) {
+        throw StateError(
+          'A customer with this mobile number already exists in this business.',
+        );
+      }
       await _database
           .into(_database.customers)
           .insert(
@@ -115,22 +115,22 @@ class CustomerRepository {
     if (customer == null) {
       throw StateError('Customer not found in the active business.');
     }
-    final existing =
-        await (_database.select(_database.customers)..where(
-              (entry) =>
-                  entry.businessId.equals(businessId) &
-                  entry.phone.equals(normalizedPhone) &
-                  entry.deletedAt.isNull() &
-                  entry.id.equals(customerId).not(),
-            ))
-            .getSingleOrNull();
-    if (existing != null) {
-      throw StateError(
-        'A customer with this mobile number already exists in this business.',
-      );
-    }
     final now = DateTime.now().toUtc();
     await _database.transaction(() async {
+      final existing =
+          await (_database.select(_database.customers)..where(
+                (entry) =>
+                    entry.businessId.equals(businessId) &
+                    entry.phone.equals(normalizedPhone) &
+                    entry.deletedAt.isNull() &
+                    entry.id.equals(customerId).not(),
+              ))
+              .getSingleOrNull();
+      if (existing != null) {
+        throw StateError(
+          'A customer with this mobile number already exists in this business.',
+        );
+      }
       await (_database.update(
         _database.customers,
       )..where((entry) => entry.id.equals(customerId))).write(

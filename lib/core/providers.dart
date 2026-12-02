@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show BooleanExpressionOperators;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -215,7 +216,11 @@ final syncQueueStatusProvider = StreamProvider.family<SyncQueueStatus, String>(
       (ref
               .watch(databaseProvider)
               .select(ref.watch(databaseProvider).syncOperations)
-            ..where((operation) => operation.businessId.equals(businessId)))
+            ..where(
+              (operation) =>
+                  operation.businessId.equals(businessId) &
+                  operation.status.equals('synced').not(),
+            ))
           .watch()
           .map(
             (operations) => SyncQueueStatus(
@@ -241,7 +246,11 @@ final syncOperationsProvider =
           (ref
                   .watch(databaseProvider)
                   .select(ref.watch(databaseProvider).syncOperations)
-                ..where((operation) => operation.businessId.equals(businessId)))
+                ..where(
+                  (operation) =>
+                      operation.businessId.equals(businessId) &
+                      operation.status.equals('synced').not(),
+                ))
               .watch(),
     );
 

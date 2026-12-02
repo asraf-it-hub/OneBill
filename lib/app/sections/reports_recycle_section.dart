@@ -1,6 +1,6 @@
 part of '../app.dart';
 
-class _ReportsTab extends ConsumerWidget {
+class _ReportsTab extends ConsumerStatefulWidget {
   const _ReportsTab({
     required this.businessId,
     required this.summary,
@@ -10,13 +10,32 @@ class _ReportsTab extends ConsumerWidget {
   final AsyncValue<BillingSummary> summary;
   final AsyncValue<List<Customer>> customers;
 
+  @override
+  ConsumerState<_ReportsTab> createState() => _ReportsTabState();
+}
+
+class _ReportsTabState extends ConsumerState<_ReportsTab> {
+  late DateTime _selectedMonth = DateTime(
+    DateTime.now().year,
+    DateTime.now().month,
+  );
+
+  void _shiftMonth(int delta) {
+    setState(() {
+      _selectedMonth = DateTime(
+        _selectedMonth.year,
+        _selectedMonth.month + delta,
+      );
+    });
+  }
+
   Future<void> _exportCsv(
     BuildContext context,
     BillingSummary data,
     int monthIncomePaise,
     int monthExpensePaise,
   ) async {
-    final now = DateTime.now();
+    final target = _selectedMonth;
     final netPaise = monthIncomePaise - monthExpensePaise;
     final rows = <String>[
       'Metric,Amount (INR)',
@@ -24,13 +43,13 @@ class _ReportsTab extends ConsumerWidget {
       'Total Received,${(data.totalReceivedPaise / 100).toStringAsFixed(2)}',
       'Total Pending,${((data.totalBilledPaise - data.totalReceivedPaise) / 100).toStringAsFixed(2)}',
       'Invoices Issued,${data.invoiceCount}',
-      'Month (${now.month}/${now.year}) Income,${(monthIncomePaise / 100).toStringAsFixed(2)}',
-      'Month (${now.month}/${now.year}) Expenses,${(monthExpensePaise / 100).toStringAsFixed(2)}',
-      'Month (${now.month}/${now.year}) Net P&L,${(netPaise / 100).toStringAsFixed(2)}',
+      'Month (${target.month}/${target.year}) Income,${(monthIncomePaise / 100).toStringAsFixed(2)}',
+      'Month (${target.month}/${target.year}) Expenses,${(monthExpensePaise / 100).toStringAsFixed(2)}',
+      'Month (${target.month}/${target.year}) Net P&L,${(netPaise / 100).toStringAsFixed(2)}',
     ];
     final dir = await getTemporaryDirectory();
     final file = File(
-      '${dir.path}/OneBill_Report_${now.year}_${now.month.toString().padLeft(2, '0')}.csv',
+      '${dir.path}/OneBill_Report_${target.year}_${target.month.toString().padLeft(2, '0')}.csv',
     );
     await file.writeAsString(rows.join('\n'));
     await SharePlus.instance.share(
@@ -39,21 +58,43 @@ class _ReportsTab extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
+    final summary = widget.summary;
+    final customers = widget.customers;
+    final businessId = widget.businessId;
+    final target = _selectedMonth;
     final now = DateTime.now();
-    final payments = ref.watch(businessPaymentsProvider(businessId)).valueOrNull ?? [];
-    final ownerIncome = ref.watch(incomeEntriesProvider(businessId)).valueOrNull ?? [];
-    final expenses = ref.watch(expensesProvider(businessId)).valueOrNull ?? [];
+    final isCurrentMonth =
+        target.year == now.year && target.month == now.month;
+    final payments =
+        ref.watch(businessPaymentsProvider(widget.businessId)).valueOrNull ??
+        [];
+    final ownerIncome =
+        ref.watch(incomeEntriesProvider(widget.businessId)).valueOrNull ?? [];
+    final expenses =
+        ref.watch(expensesProvider(widget.businessId)).valueOrNull ?? [];
 
     final monthIncomePaise =
         payments
-            .where((p) => p.receivedAt.year == now.year && p.receivedAt.month == now.month)
+            .where(
+              (p) =>
+                  p.receivedAt.year == target.year &&
+                  p.receivedAt.month == target.month,
+            )
             .fold<int>(0, (s, p) => s + p.amountPaise) +
         ownerIncome
-            .where((e) => e.incomeDate.year == now.year && e.incomeDate.month == now.month)
+            .where(
+              (e) =>
+                  e.incomeDate.year == target.year &&
+                  e.incomeDate.month == target.month,
+            )
             .fold<int>(0, (s, e) => s + e.amountPaise);
     final monthExpensePaise = expenses
-        .where((e) => e.expenseDate.year == now.year && e.expenseDate.month == now.month)
+        .where(
+          (e) =>
+              e.expenseDate.year == target.year &&
+              e.expenseDate.month == target.month,
+        )
         .fold<int>(0, (s, e) => s + e.amountPaise);
     final netPaise = monthIncomePaise - monthExpensePaise;
 
@@ -68,16 +109,40 @@ class _ReportsTab extends ConsumerWidget {
             style: Theme.of(context).textTheme.headlineSmall,
           ),
           if (summary.valueOrNull != null)
-            OutlinedButton.icon(
-              onPressed: () => _exportCsv(
-                context,
-                summary.valueOrNull!,
-                monthIncomePaise,
-                monthExpensePaise,
-              ),
-              icon: const Icon(Icons.download_outlined, size: 18),
-              label: Text(_tr(context, 'Export CSV')),
-            ),
+            () {
+              var exporting = false;
+              return StatefulBuilder(
+                builder: (btnCtx, setBtnState) {
+                  return OutlinedButton.icon(
+                    onPressed: exporting
+                        ? null
+                        : () async {
+                            setBtnState(() => exporting = true);
+                            try {
+                              await _exportCsv(
+                                context,
+                                summary.valueOrNull!,
+                                monthIncomePaise,
+                                monthExpensePaise,
+                              );
+                            } finally {
+                              if (btnCtx.mounted) {
+                                setBtnState(() => exporting = false);
+                              }
+                            }
+                          },
+                    icon: exporting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.download_outlined, size: 18),
+                    label: Text(_tr(context, 'Export CSV')),
+                  );
+                },
+              );
+            }(),
         ],
       ),
       const SizedBox(height: 8),
@@ -89,9 +154,26 @@ class _ReportsTab extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                '${_tr(context, 'Monthly P&L')} · ${_monthLabel(now)}',
-                style: Theme.of(context).textTheme.titleMedium,
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${_tr(context, 'Monthly P&L')} · ${_monthLabel(target)}',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.chevron_left),
+                    onPressed: () => _shiftMonth(-1),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.chevron_right),
+                    onPressed: isCurrentMonth ? null : () => _shiftMonth(1),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
               Row(
@@ -141,7 +223,9 @@ class _ReportsTab extends ConsumerWidget {
       const SizedBox(height: 12),
       summary.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, _) => Text('Unable to load report: $error'),
+        error: (error, _) => Text(
+          _cleanErrorMessage(error, _tr(context, 'Unable to load report')),
+        ),
         data: (data) => Column(
           children: [
             Card(

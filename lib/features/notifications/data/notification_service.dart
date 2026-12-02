@@ -114,7 +114,7 @@ class NotificationService {
 
       await _plugin.initialize(
         initSettings,
-        onDidReceiveNotificationResponse: (response) {
+        onDidReceiveNotificationResponse: (response) async {
           final payload = response.payload;
           final actionId = response.actionId;
           if (actionId == NotificationActionKeys.remindLater &&
@@ -123,7 +123,7 @@ class NotificationService {
               final data = jsonDecode(payload) as Map<String, dynamic>;
               final invoiceId = data['invoiceId'] as String?;
               if (invoiceId != null) {
-                snoozeInvoiceReminder(invoiceId);
+                await snoozeInvoiceReminder(invoiceId);
               }
             } catch (error) {
               _logNotificationError('notification action handling', error);
@@ -157,20 +157,7 @@ class NotificationService {
     required String operation,
   }) async {
     try {
-      // Event alerts use a plain Android notification. The payload still
-      // opens the relevant invoice/payment when tapped, while avoiding
-      // action-button serialization differences across Android versions.
-      final safeDetails = NotificationDetails(
-        android: _buildAndroidDetails(
-          channelId: operation.startsWith('payment')
-              ? NotificationChannels.payments
-              : NotificationChannels.reminders,
-          channelName: operation.startsWith('payment')
-              ? 'Payment Activity'
-              : 'Payment & Invoice Reminders',
-        ),
-      );
-      await _plugin.show(id, title, body, safeDetails, payload: payload);
+      await _plugin.show(id, title, body, details, payload: payload);
     } catch (error) {
       // The in-app notification center must still receive the event when the
       // Android banner is blocked or the OS rejects a notification payload.

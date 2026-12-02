@@ -292,6 +292,7 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
   }
 
   bool _isRemoteReceiptPath(String value) {
+    if (!AppEnvironment.cloudConfigured) return false;
     final userId = Supabase.instance.client.auth.currentUser?.id;
     return userId != null && value.startsWith('$userId/');
   }
@@ -301,6 +302,9 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
   Future<Uint8List> _downloadRemoteReceipt(String path) async {
     final cached = _receiptMemoryCache[path];
     if (cached != null) return cached;
+    if (!AppEnvironment.cloudConfigured) {
+      throw StateError('Cloud storage is not configured.');
+    }
     final bytes = await Supabase.instance.client.storage
         .from('paper-receipts')
         .download(path);
@@ -643,80 +647,153 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
                   ),
                   const SizedBox(height: 8),
                 ],
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(46),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  onPressed: () => _preview(context, ref, invoice),
-                  icon: const Icon(Icons.picture_as_pdf_outlined, size: 20),
-                  label: Text(
-                    _tr(context, 'PDF / Preview'),
-                    style: const TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
+                StatefulBuilder(
+                  builder: (btnCtx, setBtnState) {
+                    String? activeAction;
+                    Future<void> runAction(
+                      String key,
+                      Future<void> Function() action,
+                    ) async {
+                      if (activeAction != null) return;
+                      setBtnState(() => activeAction = key);
+                      try {
+                        await action();
+                      } finally {
+                        if (btnCtx.mounted) {
+                          setBtnState(() => activeAction = null);
+                        }
+                      }
+                    }
+
+                    Widget actionIcon(String key, IconData icon) =>
+                        activeAction == key
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : Icon(icon, size: 20);
+
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(46),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onPressed: activeAction != null
+                              ? null
+                              : () => runAction(
+                                  'preview',
+                                  () => _preview(context, ref, invoice),
+                                ),
+                          icon: actionIcon(
+                            'preview',
+                            Icons.picture_as_pdf_outlined,
+                          ),
+                          label: Text(
+                            _tr(context, 'PDF / Preview'),
+                            style: const TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size.fromHeight(46),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          onPressed: activeAction != null
+                              ? null
+                              : () => runAction(
+                                  'share',
+                                  () => _share(context, ref, invoice),
+                                ),
+                          icon: actionIcon('share', Icons.share_outlined),
+                          label: Text(
+                            _tr(context, 'Share Invoice'),
+                            style: const TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (invoice.paperReceiptImage != null &&
+                            invoice.paperReceiptImage!.trim().isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size.fromHeight(46),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            onPressed: activeAction != null
+                                ? null
+                                : () => runAction(
+                                    'printReceipt',
+                                    () => _printPaperReceipt(
+                                      context,
+                                      ref,
+                                      invoice,
+                                    ),
+                                  ),
+                            icon: actionIcon(
+                              'printReceipt',
+                              Icons.print_outlined,
+                            ),
+                            label: Text(
+                              _tr(context, 'Print Paper Receipt'),
+                              style: const TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size.fromHeight(46),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                            ),
+                            onPressed: activeAction != null
+                                ? null
+                                : () => runAction(
+                                    'shareReceipt',
+                                    () => _sharePaperReceipt(
+                                      context,
+                                      ref,
+                                      invoice,
+                                    ),
+                                  ),
+                            icon: actionIcon(
+                              'shareReceipt',
+                              Icons.receipt_long_outlined,
+                            ),
+                            label: Text(
+                              _tr(context, 'Share Paper Receipt'),
+                              style: const TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    );
+                  },
                 ),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(46),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  onPressed: () => _share(context, ref, invoice),
-                  icon: const Icon(Icons.share_outlined, size: 20),
-                  label: Text(
-                    _tr(context, 'Share Invoice'),
-                    style: const TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                if (invoice.paperReceiptImage != null &&
-                    invoice.paperReceiptImage!.trim().isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(46),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    onPressed: () => _printPaperReceipt(context, ref, invoice),
-                    icon: const Icon(Icons.print_outlined, size: 20),
-                    label: Text(
-                      _tr(context, 'Print Paper Receipt'),
-                      style: const TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(46),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    onPressed: () => _sharePaperReceipt(context, ref, invoice),
-                    icon: const Icon(Icons.receipt_long_outlined, size: 20),
-                    label: Text(
-                      _tr(context, 'Share Paper Receipt'),
-                      style: const TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
                 if (invoice.paidPaise == 0) ...[
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
@@ -778,7 +855,9 @@ class _InvoiceDetailsSheet extends ConsumerWidget {
             const SizedBox(height: 8),
             items.when(
               loading: () => const Center(child: CircularProgressIndicator()),
-              error: (error, _) => Text('Unable to load items: $error'),
+              error: (error, _) => Text(
+                _cleanErrorMessage(error, _tr(context, 'Unable to load items')),
+              ),
               data: (entries) => Column(
                 children: entries
                     .map(

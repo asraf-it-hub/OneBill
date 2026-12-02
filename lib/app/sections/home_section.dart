@@ -763,7 +763,8 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
         (currentSession != null && currentSession.activeBusinessId != null)
         ? currentSession
         : widget.session;
-    if (session.activeBusinessId == null) {
+    final accountId = session.accountId;
+    if (session.activeBusinessId == null || accountId == null) {
       return const _WorkspaceSetupScreen();
     }
     final customers = ref.watch(customersProvider(session.activeBusinessId!));
@@ -773,7 +774,7 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
     final summary = ref.watch(
       businessBillingSummaryProvider(session.activeBusinessId!),
     );
-    final businesses = ref.watch(businessesProvider(session.accountId!));
+    final businesses = ref.watch(businessesProvider(accountId));
     final activeName = businesses.maybeWhen(
       data: (items) => items
           .where((business) => business.id == session.activeBusinessId)
@@ -792,7 +793,7 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
           actions: [
             if (AppEnvironment.cloudConfigured)
               IconButton(
-                tooltip: 'Sync status',
+                tooltip: _tr(context, 'Sync status'),
                 icon: Icon(
                   syncStatus.maybeWhen(
                     data: (status) => status.permanent > 0

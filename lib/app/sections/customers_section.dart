@@ -22,8 +22,10 @@ class _CustomersTabState extends ConsumerState<_CustomersTab> {
   Widget build(BuildContext context) => widget.customers.when(
     loading: () => const _LoadingScreen(),
     error: (error, _) => _ErrorScreen(
-      message:
-          'Unable to load customers. Your local data is still safe.\n$error',
+      message: _cleanErrorMessage(
+        error,
+        _tr(context, 'Unable to load customers. Your local data is still safe.'),
+      ),
     ),
     data: (items) {
       if (items.isEmpty) return const _EmptyCustomers();
@@ -57,7 +59,7 @@ class _CustomersTabState extends ConsumerState<_CustomersTab> {
                     suffixIcon: query.isEmpty
                         ? null
                         : IconButton(
-                            tooltip: 'Clear search',
+                            tooltip: _tr(context, 'Clear search'),
                             onPressed: () {
                               _search.clear();
                               setState(() {});
@@ -331,6 +333,13 @@ class _BusinessSettingsSheetState
   }
 
   Future<void> _handleRestoreBackup(BuildContext context, WidgetRef ref) async {
+    BuildContext? progressCtx;
+    void dismissProgress() {
+      if (progressCtx != null && progressCtx!.mounted) {
+        Navigator.of(progressCtx!).pop();
+        progressCtx = null;
+      }
+    }
     try {
       final result = await FilePicker.pickFiles(
         type: FileType.custom,
@@ -402,14 +411,6 @@ class _BusinessSettingsSheetState
 
       if (confirmed != true || !context.mounted) return;
 
-      BuildContext? progressCtx;
-      void dismissProgress() {
-        if (progressCtx != null && progressCtx!.mounted) {
-          Navigator.of(progressCtx!).pop();
-          progressCtx = null;
-        }
-      }
-
       showDialog<void>(
         context: context,
         barrierDismissible: false,
@@ -461,6 +462,7 @@ class _BusinessSettingsSheetState
         );
       }
     } catch (e) {
+      dismissProgress();
       if (context.mounted) {
         AppToast.showError(
           context,

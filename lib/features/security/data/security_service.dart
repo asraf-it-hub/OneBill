@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
 import 'dart:math';
@@ -58,7 +59,21 @@ class SecurityService {
     await _storage.delete(key: _legacyPinKey);
   }
 
-  Future<bool> verifyPin(String pin) async {
+  static Future<void> _pinVerifyChain = Future<void>.value();
+
+  Future<bool> verifyPin(String pin) {
+    final completer = Completer<bool>();
+    _pinVerifyChain = _pinVerifyChain.then((_) async {
+      try {
+        completer.complete(await _verifyPinInternal(pin));
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<bool> _verifyPinInternal(String pin) async {
     final lockedUntil = DateTime.tryParse(
       await _storage.read(key: _lockedUntilKey) ?? '',
     );

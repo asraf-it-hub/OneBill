@@ -488,8 +488,10 @@ class _StartupGateState extends ConsumerState<_StartupGate> {
         .when(
           loading: () => const _LoadingScreen(),
           error: (error, _) => _ErrorScreen(
-            message:
-                'Your local data is safe, but it could not be loaded.\n$error',
+            message: _cleanErrorMessage(
+              error,
+              _tr(context, 'Your local data is safe, but it could not be loaded.'),
+            ),
           ),
           data: (session) => session == null || session.activeBusinessId == null
               ? const _WorkspaceSetupScreen()

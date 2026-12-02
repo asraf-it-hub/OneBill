@@ -141,5 +141,8 @@ class SupabaseAuthService {
     if (body is Map && body['success'] != true) {
       throw StateError('Account deletion could not be completed.');
     }
+    try {
+      await _client.auth.signOut();
+    } catch (_) {}
   }
 }

@@ -46,14 +46,14 @@ class SyncWorker {
         (_database.select(_database.syncOperations)
               ..where((op) => op.status.equals('pending')))
             .watch()
-            .listen((pendingOps) {
+            .listen((pendingOps) async {
               if (pendingOps.isNotEmpty && !_running) {
                 final businessIds = pendingOps
                     .map((op) => op.businessId)
                     .whereType<String>()
                     .toSet();
                 for (final bId in businessIds) {
-                  syncBusiness(bId);
+                  await syncBusiness(bId);
                 }
               }
             });

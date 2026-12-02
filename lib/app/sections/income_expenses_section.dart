@@ -32,14 +32,20 @@ class _IncomeTabState extends ConsumerState<_IncomeTab> {
     if (paymentsAsync.hasError) {
       return Center(
         child: Text(
-          'Unable to load customer payments.\n${paymentsAsync.error}',
+          _cleanErrorMessage(
+            paymentsAsync.error!,
+            _tr(context, 'Unable to load customer payments.'),
+          ),
         ),
       );
     }
     if (ownerIncomeAsync.hasError) {
       return Center(
         child: Text(
-          'Unable to load owner income entries.\n${ownerIncomeAsync.error}',
+          _cleanErrorMessage(
+            ownerIncomeAsync.error!,
+            _tr(context, 'Unable to load owner income entries.'),
+          ),
         ),
       );
     }
@@ -439,7 +445,7 @@ class _IncomeMonthSheet extends StatelessWidget {
                                     CircleAvatar(
                                       radius: 18,
                                       backgroundColor: isCust
-                                          ? Colors.teal.withValues(alpha: 0.15)
+                                          ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.15)
                                           : theme.colorScheme.primary
                                                 .withValues(alpha: 0.15),
                                       child: Icon(
@@ -447,7 +453,7 @@ class _IncomeMonthSheet extends StatelessWidget {
                                             ? Icons.receipt_long_outlined
                                             : Icons.person_add_alt_1_outlined,
                                         color: isCust
-                                            ? Colors.teal
+                                            ? Theme.of(context).colorScheme.primary
                                             : theme.colorScheme.primary,
                                         size: 18,
                                       ),
@@ -489,7 +495,7 @@ class _IncomeMonthSheet extends StatelessWidget {
                                                         vertical: 1.5,
                                                       ),
                                                   decoration: BoxDecoration(
-                                                    color: Colors.teal
+                                                    color: Theme.of(context).colorScheme.primary
                                                         .withValues(
                                                           alpha: 0.12,
                                                         ),
@@ -500,8 +506,8 @@ class _IncomeMonthSheet extends StatelessWidget {
                                                   ),
                                                   child: Text(
                                                     method,
-                                                    style: const TextStyle(
-                                                      color: Colors.teal,
+                                                    style: TextStyle(
+                                                      color: Theme.of(context).colorScheme.primary,
                                                       fontSize: 10.5,
                                                       fontWeight:
                                                           FontWeight.bold,
@@ -535,7 +541,7 @@ class _IncomeMonthSheet extends StatelessWidget {
                                       style: TextStyle(
                                         fontWeight: FontWeight.bold,
                                         color: isCust
-                                            ? Colors.teal
+                                            ? Theme.of(context).colorScheme.primary
                                             : theme.colorScheme.primary,
                                         fontSize: 14.5,
                                       ),
@@ -615,14 +621,14 @@ void _showIncomeDetailSheet(
                 children: [
                   CircleAvatar(
                     backgroundColor: isCustomer
-                        ? Colors.teal.withValues(alpha: 0.15)
+                        ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.15)
                         : theme.primaryColor.withValues(alpha: 0.15),
                     radius: 22,
                     child: Icon(
                       isCustomer
                           ? Icons.receipt_long_outlined
                           : Icons.person_add_alt_1_outlined,
-                      color: isCustomer ? Colors.teal : theme.primaryColor,
+                      color: isCustomer ? Theme.of(context).colorScheme.primary : theme.primaryColor,
                       size: 24,
                     ),
                   ),
@@ -645,7 +651,7 @@ void _showIncomeDetailSheet(
                           ),
                           decoration: BoxDecoration(
                             color: isCustomer
-                                ? Colors.teal.withValues(alpha: 0.12)
+                                ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.12)
                                 : theme.primaryColor.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(8),
                           ),
@@ -655,7 +661,7 @@ void _showIncomeDetailSheet(
                                 : _tr(context, 'Owner Entry'),
                             style: TextStyle(
                               color: isCustomer
-                                  ? Colors.teal
+                                  ? Theme.of(context).colorScheme.primary
                                   : theme.primaryColor,
                               fontSize: 11,
                               fontWeight: FontWeight.bold,
@@ -701,7 +707,7 @@ void _showIncomeDetailSheet(
                               fontSize: 18,
                               fontWeight: FontWeight.bold,
                               color: isCustomer
-                                  ? Colors.teal
+                                  ? Theme.of(context).colorScheme.primary
                                   : theme.primaryColor,
                             ),
                           ),

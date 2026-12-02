@@ -24,6 +24,13 @@ class ExpenseRepository {
     if (amountPaise <= 0) {
       throw ArgumentError('Amount must be greater than zero.');
     }
+    if (amountPaise > 10000000000) {
+      throw ArgumentError('Amount exceeds maximum allowed limit.');
+    }
+    final trimmedCategory = category.trim();
+    if (trimmedCategory.isEmpty || trimmedCategory.length > 100) {
+      throw ArgumentError('Category must be between 1 and 100 characters.');
+    }
     final now = DateTime.now().toUtc();
     final id = _uuid.v4();
     await _db.transaction(() async {
@@ -68,6 +75,13 @@ class ExpenseRepository {
   }) async {
     if (amountPaise <= 0) {
       throw ArgumentError('Amount must be greater than zero.');
+    }
+    if (amountPaise > 10000000000) {
+      throw ArgumentError('Amount exceeds maximum allowed limit.');
+    }
+    final trimmedCategory = category.trim();
+    if (trimmedCategory.isEmpty || trimmedCategory.length > 100) {
+      throw ArgumentError('Category must be between 1 and 100 characters.');
     }
     final now = DateTime.now().toUtc();
     await _db.transaction(() async {

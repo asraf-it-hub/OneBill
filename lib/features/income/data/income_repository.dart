@@ -27,6 +27,9 @@ class IncomeRepository {
     if (amountPaise <= 0) {
       throw ArgumentError('Amount must be greater than zero.');
     }
+    if (amountPaise > 10000000000) {
+      throw ArgumentError('Amount exceeds maximum allowed limit.');
+    }
     final now = DateTime.now().toUtc();
     final id = _uuid.v4();
     await _database.transaction(() async {
@@ -68,6 +71,9 @@ class IncomeRepository {
   }) async {
     if (amountPaise <= 0) {
       throw ArgumentError('Amount must be greater than zero.');
+    }
+    if (amountPaise > 10000000000) {
+      throw ArgumentError('Amount exceeds maximum allowed limit.');
     }
     final now = DateTime.now().toUtc();
     await _database.transaction(() async {
