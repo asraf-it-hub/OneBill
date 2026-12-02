@@ -19,6 +19,7 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
 
   bool _initialized = false;
+  Future<void>? _initialization;
   void Function(String payloadJson, String? actionId)? onNotificationSelect;
 
   NotificationService(this._db, this._repository);
@@ -26,16 +27,6 @@ class NotificationService {
   void _logNotificationError(String operation, Object error) {
     // Log only the exception type, never invoice/customer/authentication data.
     debugPrint('OneBill notification $operation failed: ${error.runtimeType}');
-  }
-
-  bool _isAuthenticated() {
-    if (!AppEnvironment.cloudConfigured) return true;
-    try {
-      return Supabase.instance.client.auth.currentSession != null;
-    } catch (error) {
-      _logNotificationError('authentication check', error);
-      return false;
-    }
   }
 
   Future<String> _getLanguageCode([String? businessId]) async {
@@ -47,6 +38,20 @@ class NotificationService {
         if (biz?.preferredLanguage != null &&
             biz!.preferredLanguage.isNotEmpty) {
           return biz.preferredLanguage;
+        }
+      }
+      final session =
+          await (_db.select(_db.localSessions)
+                ..orderBy([(s) => OrderingTerm.desc(s.updatedAt)])
+                ..limit(1))
+              .getSingleOrNull();
+      if (session?.activeBusinessId != null) {
+        final activeBiz = await (_db.select(
+          _db.businesses,
+        )..where((b) => b.id.equals(session!.activeBusinessId!))).getSingleOrNull();
+        if (activeBiz?.preferredLanguage != null &&
+            activeBiz!.preferredLanguage.isNotEmpty) {
+          return activeBiz.preferredLanguage;
         }
       }
       final active =
@@ -91,40 +96,105 @@ class NotificationService {
   Future<void> init({
     void Function(String payload, String? actionId)? onSelect,
   }) async {
+    if (onSelect != null) onNotificationSelect = onSelect;
     if (_initialized) return;
-    onNotificationSelect = onSelect;
-    tz.initializeTimeZones();
-    _refreshLocalTimezone();
+    final inProgress = _initialization;
+    if (inProgress != null) {
+      await inProgress;
+      return;
+    }
+    final initialization = () async {
+      tz.initializeTimeZones();
+      _refreshLocalTimezone();
 
-    const androidSettings = AndroidInitializationSettings(
-      '@mipmap/ic_launcher',
-    );
-    const initSettings = InitializationSettings(android: androidSettings);
+      const androidSettings = AndroidInitializationSettings(
+        '@mipmap/ic_launcher',
+      );
+      const initSettings = InitializationSettings(android: androidSettings);
 
-    await _plugin.initialize(
-      initSettings,
-      onDidReceiveNotificationResponse: (response) {
-        final payload = response.payload;
-        final actionId = response.actionId;
-        if (actionId == NotificationActionKeys.remindLater && payload != null) {
-          try {
-            final data = jsonDecode(payload) as Map<String, dynamic>;
-            final invoiceId = data['invoiceId'] as String?;
-            if (invoiceId != null) {
-              snoozeInvoiceReminder(invoiceId);
+      await _plugin.initialize(
+        initSettings,
+        onDidReceiveNotificationResponse: (response) {
+          final payload = response.payload;
+          final actionId = response.actionId;
+          if (actionId == NotificationActionKeys.remindLater &&
+              payload != null) {
+            try {
+              final data = jsonDecode(payload) as Map<String, dynamic>;
+              final invoiceId = data['invoiceId'] as String?;
+              if (invoiceId != null) {
+                snoozeInvoiceReminder(invoiceId);
+              }
+            } catch (error) {
+              _logNotificationError('notification action handling', error);
             }
-          } catch (error) {
-            _logNotificationError('notification action handling', error);
           }
-        }
-        if (payload != null && onNotificationSelect != null) {
-          onNotificationSelect!(payload, actionId);
-        }
-      },
-    );
+          if (payload != null && onNotificationSelect != null) {
+            onNotificationSelect!(payload, actionId);
+          }
+        },
+      );
 
-    await _createNotificationChannels();
-    _initialized = true;
+      await _createNotificationChannels();
+      _initialized = true;
+    }();
+    _initialization = initialization;
+    try {
+      await initialization;
+    } finally {
+      if (identical(_initialization, initialization)) _initialization = null;
+    }
+  }
+
+  Future<void> _ensureInitialized() => init();
+
+  Future<void> _showSafely(
+    int id,
+    String title,
+    String body,
+    NotificationDetails details, {
+    String? payload,
+    required String operation,
+  }) async {
+    try {
+      // Event alerts use a plain Android notification. The payload still
+      // opens the relevant invoice/payment when tapped, while avoiding
+      // action-button serialization differences across Android versions.
+      final safeDetails = NotificationDetails(
+        android: _buildAndroidDetails(
+          channelId: operation.startsWith('payment')
+              ? NotificationChannels.payments
+              : NotificationChannels.reminders,
+          channelName: operation.startsWith('payment')
+              ? 'Payment Activity'
+              : 'Payment & Invoice Reminders',
+        ),
+      );
+      await _plugin.show(id, title, body, safeDetails, payload: payload);
+    } catch (error) {
+      // The in-app notification center must still receive the event when the
+      // Android banner is blocked or the OS rejects a notification payload.
+      _logNotificationError(operation, error);
+      // Some Android versions reject a notification that contains an action
+      // while the app is transitioning screens. Retry as a plain banner on
+      // the same known-good channel used by the test notification.
+      try {
+        await _plugin.show(
+          id,
+          title,
+          body,
+          NotificationDetails(
+            android: _buildAndroidDetails(
+              channelId: NotificationChannels.reminders,
+              channelName: 'Payment & Invoice Reminders',
+            ),
+          ),
+          payload: payload,
+        );
+      } catch (fallbackError) {
+        _logNotificationError('$operation fallback', fallbackError);
+      }
+    }
   }
 
   AndroidNotificationDetails _buildAndroidDetails({
@@ -218,6 +288,7 @@ class NotificationService {
   }
 
   Future<bool> checkPermission() async {
+    await _ensureInitialized();
     final androidImpl = _plugin
         .resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin
@@ -318,10 +389,7 @@ class NotificationService {
   }
 
   Future<void> reconcileInvoice(String invoiceId) async {
-    if (!_isAuthenticated()) return;
-    if (!_initialized) {
-      await init();
-    }
+    await _ensureInitialized();
     try {
       final invoice = await (_db.select(
         _db.invoices,
@@ -498,6 +566,7 @@ class NotificationService {
     DateTime? targetDate,
   ]) async {
     try {
+      await _ensureInitialized();
       final settings = await _repository.getSettings();
       final prefs = await _repository.getPreferences();
       if (!settings.masterEnabled ||
@@ -589,10 +658,7 @@ class NotificationService {
   }
 
   Future<void> reconcileAllReminders() async {
-    if (!_isAuthenticated()) return;
-    if (!_initialized) {
-      await init();
-    }
+    await _ensureInitialized();
     _refreshLocalTimezone();
     try {
       // Scope reminder reconciliation to the currently selected local account.
@@ -760,7 +826,6 @@ class NotificationService {
               androidScheduleMode: await _scheduleMode(),
               uiLocalNotificationDateInterpretation:
                   UILocalNotificationDateInterpretation.absoluteTime,
-              matchDateTimeComponents: DateTimeComponents.time,
               payload: payload,
             );
 
@@ -813,6 +878,7 @@ class NotificationService {
   }
 
   Future<void> reconcileSummaries() async {
+    await _ensureInitialized();
     try {
       final settings = await _repository.getSettings();
       final prefs = await _repository.getPreferences();
@@ -954,6 +1020,7 @@ class NotificationService {
             androidScheduleMode: await _scheduleMode(),
             uiLocalNotificationDateInterpretation:
                 UILocalNotificationDateInterpretation.absoluteTime,
+            matchDateTimeComponents: DateTimeComponents.time,
             payload: payload,
           );
         } else {
@@ -1012,6 +1079,7 @@ class NotificationService {
             androidScheduleMode: await _scheduleMode(),
             uiLocalNotificationDateInterpretation:
                 UILocalNotificationDateInterpretation.absoluteTime,
+            matchDateTimeComponents: DateTimeComponents.dayOfWeekAndTime,
             payload: payload,
           );
         } else {
@@ -1081,6 +1149,7 @@ class NotificationService {
     String? langCode,
   }) async {
     try {
+      await _ensureInitialized();
       if (!(await _repository.getSettings()).masterEnabled) return;
       await reconcileInvoice(invoice.id);
       await reconcileSummaries();
@@ -1119,7 +1188,7 @@ class NotificationService {
 
       final notifId = _generateDeterministicId('payment_${payment.id}');
 
-      await _plugin.show(
+      await _showSafely(
         notifId,
         title,
         body,
@@ -1142,6 +1211,7 @@ class NotificationService {
           ),
         ),
         payload: payload,
+        operation: 'payment notification OS show',
       );
 
       await _repository.addNotification(
@@ -1165,6 +1235,7 @@ class NotificationService {
     String? langCode,
   ]) async {
     try {
+      await _ensureInitialized();
       if (!(await _repository.getSettings()).masterEnabled) return;
       await reconcileInvoice(invoice.id);
       await reconcileSummaries();
@@ -1196,7 +1267,7 @@ class NotificationService {
 
       final notifId = _generateDeterministicId('invoice_created_${invoice.id}');
 
-      await _plugin.show(
+      await _showSafely(
         notifId,
         title,
         body,
@@ -1220,6 +1291,7 @@ class NotificationService {
           ),
         ),
         payload: payload,
+        operation: 'invoice notification OS show',
       );
 
       await _repository.addNotification(
@@ -1243,6 +1315,7 @@ class NotificationService {
     String? langCode,
   ]) async {
     try {
+      await _ensureInitialized();
       if (!(await _repository.getSettings()).masterEnabled) return;
       final prefs = await _repository.getPreferences();
       if (prefs[NotificationCategories.invoiceSentShared] == false) return;
@@ -1273,7 +1346,7 @@ class NotificationService {
         'invoice_shared_${invoice.id}_${DateTime.now().millisecondsSinceEpoch}',
       );
 
-      await _plugin.show(
+      await _showSafely(
         notifId,
         title,
         body,
@@ -1291,6 +1364,7 @@ class NotificationService {
           ),
         ),
         payload: payload,
+        operation: 'share notification OS show',
       );
 
       await _repository.addNotification(
@@ -1314,6 +1388,7 @@ class NotificationService {
     String? langCode,
   ]) async {
     try {
+      await _ensureInitialized();
       if (!(await _repository.getSettings()).masterEnabled) return;
       final prefs = await _repository.getPreferences();
       if (prefs[NotificationCategories.invoiceSentShared] == false) return;
@@ -1344,7 +1419,7 @@ class NotificationService {
         'receipt_shared_${invoice.id}_${DateTime.now().millisecondsSinceEpoch}',
       );
 
-      await _plugin.show(
+      await _showSafely(
         notifId,
         title,
         body,
@@ -1362,6 +1437,7 @@ class NotificationService {
           ),
         ),
         payload: payload,
+        operation: 'paper receipt notification OS show',
       );
 
       await _repository.addNotification(
@@ -1379,15 +1455,14 @@ class NotificationService {
     }
   }
 
-  Future<void> showTestNotification({
+  Future<String?> showTestNotification({
     String? title,
     String? body,
     String? actionLabel,
   }) async {
+    String? osError;
     try {
-      if (!_initialized) {
-        await init();
-      }
+      await _ensureInitialized();
       final lang = await _getLanguageCode();
       final notifTitle = title ?? trLang('OneBill Notifications', lang);
       final notifBody =
@@ -1418,6 +1493,7 @@ class NotificationService {
           payload: '{"action":"test"}',
         );
       } catch (error) {
+        osError = error.toString();
         _logNotificationError('test notification OS show', error);
       }
 
@@ -1427,8 +1503,10 @@ class NotificationService {
         title: notifTitle,
         body: notifBody,
       );
+      return osError;
     } catch (error) {
       _logNotificationError('test notification', error);
+      return error.toString();
     }
   }
 
@@ -1437,6 +1515,7 @@ class NotificationService {
     String? businessId,
   }) async {
     try {
+      await _ensureInitialized();
       String? bizId = businessId;
       if (bizId == null) {
         final session = await (_db.select(
@@ -1548,6 +1627,7 @@ class NotificationService {
     String? businessId,
   }) async {
     try {
+      await _ensureInitialized();
       String? bizId = businessId;
       if (bizId == null) {
         final session = await (_db.select(
@@ -1659,6 +1739,7 @@ class NotificationService {
     String? businessId,
   }) async {
     try {
+      await _ensureInitialized();
       String? bizId = businessId;
       if (bizId == null) {
         final session = await (_db.select(

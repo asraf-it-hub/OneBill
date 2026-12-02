@@ -247,6 +247,8 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
         isScrollControlled: true,
         builder: (_) => _InvoiceDetailsSheet(businessId: bId, invoice: inv),
       );
+    } else if (mounted) {
+      AppToast.showError(context, _tr(context, 'Invoice no longer exists'));
     }
   }
 

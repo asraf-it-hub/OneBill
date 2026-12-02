@@ -37,7 +37,9 @@ class NotificationRepository {
       final query = _db.select(_db.appNotifications)
         ..where((tbl) => tbl.accountId.equals(signedIn));
       if (businessId != null && businessId.isNotEmpty) {
-        query.where((tbl) => tbl.businessId.equals(businessId));
+        query.where(
+          (tbl) => tbl.businessId.isNull() | tbl.businessId.equals(businessId),
+        );
       }
       query.orderBy([(tbl) => OrderingTerm.desc(tbl.createdAt)]);
       return query.watch();
@@ -54,7 +56,9 @@ class NotificationRepository {
         );
       }
       if (businessId != null && businessId.isNotEmpty) {
-        query.where((tbl) => tbl.businessId.equals(businessId));
+        query.where(
+          (tbl) => tbl.businessId.isNull() | tbl.businessId.equals(businessId),
+        );
       }
       query.orderBy([(tbl) => OrderingTerm.desc(tbl.createdAt)]);
       return query.watch();
@@ -68,7 +72,9 @@ class NotificationRepository {
         ..where((tbl) => tbl.isRead.equals(false))
         ..where((tbl) => tbl.accountId.equals(signedIn));
       if (businessId != null && businessId.isNotEmpty) {
-        query.where((tbl) => tbl.businessId.equals(businessId));
+        query.where(
+          (tbl) => tbl.businessId.isNull() | tbl.businessId.equals(businessId),
+        );
       }
       return query.watch().map((list) => list.length);
     }
@@ -85,7 +91,9 @@ class NotificationRepository {
         );
       }
       if (businessId != null && businessId.isNotEmpty) {
-        query.where((tbl) => tbl.businessId.equals(businessId));
+        query.where(
+          (tbl) => tbl.businessId.isNull() | tbl.businessId.equals(businessId),
+        );
       }
       return query.watch().map((list) => list.length);
     });
@@ -137,14 +145,17 @@ class NotificationRepository {
   Future<void> markAllAsRead({String? businessId}) async {
     final query = _db.update(_db.appNotifications)
       ..where((tbl) => tbl.isRead.equals(false));
-    final accountId = _signedInAccountId();
+    final accountId =
+        _signedInAccountId() ?? await _accountIdForBusiness(businessId);
     query.where(
       accountId == null
           ? (tbl) => tbl.accountId.isNull()
-          : (tbl) => tbl.accountId.equals(accountId),
+          : (tbl) => tbl.accountId.isNull() | tbl.accountId.equals(accountId),
     );
     if (businessId != null && businessId.isNotEmpty) {
-      query.where((tbl) => tbl.businessId.equals(businessId));
+      query.where(
+        (tbl) => tbl.businessId.isNull() | tbl.businessId.equals(businessId),
+      );
     }
     await query.write(const AppNotificationsCompanion(isRead: Value(true)));
   }

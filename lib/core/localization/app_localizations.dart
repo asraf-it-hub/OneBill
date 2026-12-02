@@ -102,6 +102,7 @@ final Map<String, Map<String, String>> appTranslations = {
     'te': 'అన్ని సారాంశ హెచ్చరికలు మరియు గడువు రిమైండర్‌లు సక్రియంగా ఉన్నాయి.',
   },
   'View Status': {'hi': 'स्थिति देखें', 'te': 'స్థితిని చూడండి'},
+  'Forgot PIN?': {'hi': 'पिन भूल गए?', 'te': 'PIN మర్చిపోయారా?'},
   'Open OneBill': {'hi': 'वनबिल खोलें', 'te': 'వన్ బిల్ తెరవండి'},
   'Stay Updated with OneBill': {
     'hi': 'वनबिल के साथ अपडेट रहें',
@@ -153,6 +154,14 @@ final Map<String, Map<String, String>> appTranslations = {
     'hi': 'कस्टम अनुस्मारक निर्धारित किया गया',
     'te': 'కస్టమ్ రిమైండర్ షెడ్యూల్ చేయబడింది',
   },
+  'Invoice UPI QR codes are generated automatically from your UPI ID.': {
+    'hi': 'इनवॉइस UPI QR कोड आपकी UPI ID से अपने आप बन जाते हैं।',
+    'te': 'ఇన్‌వాయిస్ UPI QR కోడ్‌లు మీ UPI ID నుండి స్వయంచాలకంగా రూపొందించబడతాయి.',
+  },
+  'Permanently delete this business and remove all invoices, customers, expenses, and cloud sync records. This action is irreversible.': {
+    'hi': 'इस व्यवसाय को स्थायी रूप से हटाएं और सभी इनवॉइस, ग्राहक, खर्च और क्लाउड सिंक रिकॉर्ड मिटाएं। यह कार्रवाई वापस नहीं ली जा सकती।',
+    'te': 'ఈ వ్యాపారాన్ని శాశ్వతంగా తొలగించి, అన్ని ఇన్‌వాయిస్‌లు, కస్టమర్లు, ఖర్చులు మరియు క్లౌడ్ సింక్ రికార్డులను తీసివేయండి. ఈ చర్యను వెనక్కి తీసుకోలేము.',
+  },
   'Please choose a future time': {
     'hi': 'कृपया भविष्य का समय चुनें',
     'te': 'దయచేసి భవిష్యత్తు సమయాన్ని ఎంచుకోండి',
@@ -197,6 +206,12 @@ final Map<String, Map<String, String>> appTranslations = {
   'View Invoice': {'hi': 'चालान देखें', 'te': 'ఇన్‌వాయిస్ చూడండి'},
   'View Payment': {'hi': 'भुगतान देखें', 'te': 'చెల్లింపు చూడండి'},
   'View Reports': {'hi': 'रिपोर्ट देखें', 'te': 'నివేదికలు చూడండి'},
+  'View Status': {'hi': 'स्थिति देखें', 'te': 'స్థితిని చూడండి'},
+  'Forgot PIN?': {'hi': 'पिन भूल गए?', 'te': 'PIN మర్చిపోయారా?'},
+  'Invoice no longer exists': {
+    'hi': 'यह इनवॉइस अब मौजूद नहीं है',
+    'te': 'ఈ ఇన్‌వాయిస్ ఇకపై లేదు',
+  },
   'View Outstanding': {'hi': 'बकाया देखें', 'te': 'బకాయిలు చూడండి'},
   'Remind Tomorrow': {'hi': 'कल याद दिलाएं', 'te': 'రేపు గుర్తుచేయి'},
   'Retry Sync': {'hi': 'सिंक पुनः प्रयास करें', 'te': 'మళ్లీ సింక్ చేయండి'},

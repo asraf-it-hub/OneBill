@@ -896,13 +896,15 @@ class NotificationSettingsScreen extends ConsumerWidget {
 
                     final granted = await service
                         .requestPermissionWithExplainer(context);
-                    await service.showTestNotification(
+                    final osError = await service.showTestNotification(
                       title: testTitle,
                       body: testBody,
                       actionLabel: testAction,
                     );
                     if (context.mounted) {
-                      if (granted) {
+                      if (osError != null) {
+                        AppToast.showError(context, 'OS Notification error: $osError');
+                      } else if (granted) {
                         AppToast.showSuccess(context, grantedMsg);
                       } else {
                         AppToast.showInfo(context, deniedMsg);

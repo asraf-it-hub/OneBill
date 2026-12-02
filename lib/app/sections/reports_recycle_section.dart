@@ -328,36 +328,61 @@ class _DiagnosticsSheet extends ConsumerWidget {
                     : DateFormat.yMMMd(
                         Localizations.localeOf(context).toLanguageTag(),
                       ).add_jm().format(timestamp.toLocal());
-                final host =
-                    Uri.tryParse(AppEnvironment.supabaseUrl)?.host ??
-                    AppEnvironment.supabaseUrl;
-                return Column(
+                final maskedAccountId = accountId.length > 10
+                    ? '${accountId.substring(0, 6)}...${accountId.substring(accountId.length - 4)}'
+                    : accountId;
+                final envLabel = AppEnvironment.cloudConfigured
+                    ? _tr(context, 'Cloud Sync')
+                    : _tr(context, 'Offline Only');
+                return SingleChildScrollView(
+                  child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      _tr(context, 'Help & Diagnostics'),
-                      style: theme.textTheme.titleLarge,
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.support_agent_outlined,
+                          color: theme.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _tr(context, 'Help & Diagnostics'),
+                            style: theme.textTheme.titleLarge,
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 16),
-                    _diagnosticRow(
-                      context,
-                      _tr(context, 'App version'),
-                      packageInfo == null
-                          ? '1.0.0+12016'
-                          : '${packageInfo.version}+${packageInfo.buildNumber}',
+                    Card(
+                      margin: EdgeInsets.zero,
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          children: [
+                            _diagnosticRow(
+                              context,
+                              _tr(context, 'App version'),
+                              packageInfo == null
+                                  ? '1.0.0+12016'
+                                  : '${packageInfo.version}+${packageInfo.buildNumber}',
+                            ),
+                            _diagnosticRow(
+                              context,
+                              _tr(context, 'Account ID'),
+                              maskedAccountId,
+                            ),
+                            _diagnosticRow(
+                              context,
+                              _tr(context, 'Environment'),
+                              envLabel,
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                    _diagnosticRow(
-                      context,
-                      _tr(context, 'Database version'),
-                      '17',
-                    ),
-                    _diagnosticRow(
-                      context,
-                      _tr(context, 'Account ID'),
-                      accountId,
-                    ),
-                    _diagnosticRow(context, _tr(context, 'Environment'), host),
+                    const SizedBox(height: 12),
                     _diagnosticRow(
                       context,
                       _tr(context, 'Last successful backup'),
@@ -396,6 +421,7 @@ class _DiagnosticsSheet extends ConsumerWidget {
                       label: Text(_tr(context, 'Contact OneBill support')),
                     ),
                   ],
+                ),
                 );
               },
             );

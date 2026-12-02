@@ -45,7 +45,6 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
   bool _isSaving = false;
   String _initialSnapshot = '';
   final Map<String, String?> _initialFields = <String, String?>{};
-  String? _qrResolutionWarning;
   final Map<String, Future<Uint8List>> _remoteImageDownloads = {};
 
   @override
@@ -282,15 +281,6 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
 
       if (!isLogo) {
         final image = await decodeImageFromList(bytes);
-        if (!mounted) return;
-        if (image.width < 300 || image.height < 300) {
-          setState(() {
-            _qrResolutionWarning =
-                'Low QR image resolution (${image.width}x${image.height}). A clearer image is recommended for scanning.';
-          });
-        } else {
-          setState(() => _qrResolutionWarning = null);
-        }
       }
 
       final appDir = await getApplicationDocumentsDirectory();
@@ -914,109 +904,14 @@ class _BusinessProfileScreenState extends ConsumerState<BusinessProfileScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        tr(context, 'UPI Payment QR Code'),
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.bold,
-                          color: theme.colorScheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
                         tr(
                           context,
-                          'Upload your UPI QR code for customers to scan on invoices.',
+                          'Invoice UPI QR codes are generated automatically from your UPI ID.',
                         ),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Container(
-                            width: 90,
-                            height: 90,
-                            decoration: BoxDecoration(
-                              color: theme.colorScheme.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: theme.colorScheme.outlineVariant,
-                              ),
-                            ),
-                            child: _buildImagePreview(
-                              _paymentQrImagePath,
-                              Icons.qr_code_2_outlined,
-                              38,
-                            ),
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                OutlinedButton.icon(
-                                  onPressed: () => _pickImage(isLogo: false),
-                                  icon: const Icon(
-                                    Icons.upload_outlined,
-                                    size: 18,
-                                  ),
-                                  label: Text(
-                                    _paymentQrImagePath == null
-                                        ? tr(context, 'Upload QR')
-                                        : tr(context, 'Change QR'),
-                                  ),
-                                ),
-                                if (_paymentQrImagePath != null) ...[
-                                  const SizedBox(height: 4),
-                                  TextButton(
-                                    onPressed: () => setState(() {
-                                      _paymentQrImagePath = null;
-                                      _qrResolutionWarning = null;
-                                    }),
-                                    child: Text(
-                                      tr(context, 'Remove QR'),
-                                      style: const TextStyle(
-                                        color: Colors.red,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (_qrResolutionWarning != null) ...[
-                        const SizedBox(height: 8),
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: Colors.amber.shade50,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.amber.shade300),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.warning_amber_rounded,
-                                color: Colors.amber,
-                                size: 18,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _qrResolutionWarning!,
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.black87,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
                     ],
                   ),
                 ),
