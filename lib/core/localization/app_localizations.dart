@@ -13,6 +13,18 @@ String trLang(String key, String lang) {
 }
 
 final Map<String, Map<String, String>> appTranslations = {
+  'Export CSV': {
+    'hi': 'CSV निर्यात करें',
+    'te': 'CSV ఎగుమతి చేయండి',
+  },
+  'Monthly P&L': {
+    'hi': 'मासिक लाभ-हानि',
+    'te': 'నెలవారీ లాభనష్టాలు',
+  },
+  'Net Profit / Loss': {
+    'hi': 'शुद्ध लाभ / हानि',
+    'te': 'నికర లాభం / నష్టం',
+  },
   'Sync status': {
     'hi': 'सिंक स्थिति',
     'te': 'సింక్ స్థితి',

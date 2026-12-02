@@ -159,7 +159,7 @@ class _ReportsTabState extends ConsumerState<_ReportsTab> {
                 children: [
                   Expanded(
                     child: Text(
-                      '${_tr(context, 'Monthly P&L')} · ${_monthLabel(target)}',
+                      '${_tr(context, 'Monthly P&L')} · ${DateFormat.yMMMM(Localizations.localeOf(context).toLanguageTag()).format(target)}',
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                   ),

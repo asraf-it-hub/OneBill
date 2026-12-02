@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "594799021694",
+    "project_id": "onebillofflineapp",
+    "storage_bucket": "onebillofflineapp.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:594799021694:android:6c2fda0c9b1eab114d522f",
+        "android_client_info": {
+          "package_name": "com.onebill.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDCddXDeZGPUz-zEWfqLlgiP5c0DcyP4-s"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -499,10 +499,16 @@ class BusinessRepository {
   Future<void> deleteBusinessPermanently({required String businessId}) async {
     final user = _currentUser;
     if (user != null) {
-      await Supabase.instance.client.rpc(
-        'delete_business_permanently',
-        params: {'p_business_id': businessId},
-      );
+      try {
+        await Supabase.instance.client.rpc(
+          'delete_business_permanently',
+          params: {'p_business_id': businessId},
+        );
+      } on PostgrestException catch (e) {
+        // If the business was created offline or already removed on the server,
+        // proceed with local deletion.
+        if (e.code != 'P0001') rethrow;
+      }
       // Storage is private and namespaced by user/business. Recursively collect
       // nested objects (e.g. profile/, invoices/, receipt subfolders) before
       // removing them.
@@ -611,19 +617,17 @@ class BusinessRepository {
       await (_database.delete(
         _database.invoiceSequences,
       )..where((row) => row.businessId.equals(businessId))).go();
-      await (_database.delete(
-        _database.businesses,
-      )..where((row) => row.id.equals(businessId))).go();
-
       // Reassign localSessions to another remaining business for this account
-      // (or clear activeBusinessId) instead of deleting the session row.
+      // (or clear activeBusinessId) BEFORE deleting the business row to satisfy
+      // the active_business_id foreign key constraint.
       final now = DateTime.now().toUtc();
       final remaining =
           await (_database.select(_database.businesses)
                 ..where(
                   (b) =>
                       b.accountId.equals(business.accountId) &
-                      b.deletedAt.isNull(),
+                      b.deletedAt.isNull() &
+                      b.id.equals(businessId).not(),
                 )
                 ..orderBy([(b) => OrderingTerm.asc(b.name)]))
               .get();
@@ -640,6 +644,9 @@ class BusinessRepository {
           updatedAt: Value(now),
         ),
       );
+      await (_database.delete(
+        _database.businesses,
+      )..where((row) => row.id.equals(businessId))).go();
     }));
 
     final appDir = await getApplicationDocumentsDirectory();
