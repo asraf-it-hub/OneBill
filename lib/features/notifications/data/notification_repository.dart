@@ -130,8 +130,12 @@ class NotificationRepository {
         );
   }
 
+  Future<String?> _resolveAccountId({String? businessId}) async {
+    return _signedInAccountId() ?? await _accountIdForBusiness(businessId);
+  }
+
   Future<void> markAsRead(String id) async {
-    final accountId = _signedInAccountId();
+    final accountId = await _resolveAccountId();
     final query = _db.update(_db.appNotifications)
       ..where((tbl) => tbl.id.equals(id));
     query.where(
@@ -161,7 +165,7 @@ class NotificationRepository {
   }
 
   Future<void> markAsHandled(String id) async {
-    final accountId = _signedInAccountId();
+    final accountId = await _resolveAccountId();
     final query = _db.update(_db.appNotifications)
       ..where((tbl) => tbl.id.equals(id));
     query.where(
@@ -179,7 +183,7 @@ class NotificationRepository {
 
   Future<void> clearAllNotifications({String? businessId}) async {
     final query = _db.delete(_db.appNotifications);
-    final accountId = _signedInAccountId();
+    final accountId = await _resolveAccountId(businessId: businessId);
     query.where(
       accountId == null
           ? (tbl) => tbl.accountId.isNull()
@@ -192,7 +196,7 @@ class NotificationRepository {
   }
 
   Future<void> deleteNotification(String id) async {
-    final accountId = _signedInAccountId();
+    final accountId = await _resolveAccountId();
     final query = _db.delete(_db.appNotifications)
       ..where((tbl) => tbl.id.equals(id));
     query.where(

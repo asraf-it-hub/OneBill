@@ -20,11 +20,11 @@ class NotificationBellIcon extends ConsumerWidget {
     this.onOpenReports,
   });
   final String? businessId;
-  final VoidCallback? onOpenOverdue;
+  final void Function(String? businessId)? onOpenOverdue;
   final void Function(String invoiceId, String? businessId)? onOpenInvoice;
   final void Function(String customerId, String? businessId)? onOpenCustomer;
   final VoidCallback? onOpenSync;
-  final VoidCallback? onOpenReports;
+  final void Function(String? businessId)? onOpenReports;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -90,11 +90,11 @@ class NotificationCenterSheet extends ConsumerStatefulWidget {
     this.onOpenReports,
   });
   final String? businessId;
-  final VoidCallback? onOpenOverdue;
+  final void Function(String? businessId)? onOpenOverdue;
   final void Function(String invoiceId, String? businessId)? onOpenInvoice;
   final void Function(String customerId, String? businessId)? onOpenCustomer;
   final VoidCallback? onOpenSync;
-  final VoidCallback? onOpenReports;
+  final void Function(String? businessId)? onOpenReports;
 
   @override
   ConsumerState<NotificationCenterSheet> createState() =>
@@ -255,9 +255,25 @@ class _NotificationCenterSheetState
                   separatorBuilder: (_, _) => const SizedBox(height: 8),
                   itemBuilder: (context, index) {
                     final item = filtered[index];
+                    final canSnooze =
+                        item.entityType == 'invoice' &&
+                        item.entityId != null &&
+                        (item.category == NotificationCategories.paymentReminder ||
+                            item.category ==
+                                NotificationCategories.invoiceDueSoon ||
+                            item.category ==
+                                NotificationCategories.invoiceDueToday ||
+                            item.category ==
+                                NotificationCategories.invoiceOverdue);
                     return _NotificationTile(
                       notification: item,
-                      onSnooze: null,
+                      onSnooze: canSnooze
+                          ? () => showSnoozeBottomSheet(
+                                context,
+                                ref,
+                                item.entityId!,
+                              )
+                          : null,
                       onTap: () async {
                         await repo.markAsHandled(item.id);
                         if (context.mounted) {
@@ -290,7 +306,9 @@ class _NotificationCenterSheetState
           notification.category == NotificationCategories.paymentOverdue) {
         Navigator.pop(context);
         if (widget.onOpenOverdue != null) {
-          widget.onOpenOverdue!();
+          widget.onOpenOverdue!(
+            (data['businessId'] as String?) ?? notification.businessId,
+          );
         }
       } else if (action == NotificationActionKeys.viewInvoice ||
           action == NotificationActionKeys.viewPayment ||
@@ -332,7 +350,16 @@ class _NotificationCenterSheetState
           notification.category == NotificationCategories.monthlySummary) {
         Navigator.pop(context);
         if (widget.onOpenReports != null) {
-          widget.onOpenReports!();
+          widget.onOpenReports!(
+            (data['businessId'] as String?) ?? notification.businessId,
+          );
+        }
+      } else if (action == 'view_sync' ||
+          action == 'sync' ||
+          notification.entityType == 'sync') {
+        Navigator.pop(context);
+        if (widget.onOpenSync != null) {
+          widget.onOpenSync!();
         }
       } else {
         Navigator.pop(context);
@@ -595,6 +622,7 @@ class _NotificationTile extends StatelessWidget {
         Icons.event_note_rounded,
         const Color(0xFFF59E0B),
       ),
+      NotificationCategories.monthlySummary ||
       NotificationCategories.weeklySummary ||
       NotificationCategories.dailySummary => (
         Icons.analytics_rounded,

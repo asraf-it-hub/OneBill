@@ -25,6 +25,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../core/config/app_environment.dart';
 import '../core/database/app_database.dart';
+import '../core/errors/app_error_handler.dart';
 import '../core/providers.dart';
 import '../features/invoices/data/invoice_repository.dart';
 import '../features/invoices/services/invoice_file_name_service.dart';
@@ -90,61 +91,17 @@ class OneBillApp extends ConsumerWidget {
 
 String _tr(BuildContext context, String key) => tr(context, key);
 
-String _cleanErrorMessage(Object error, [String? fallbackPrefix]) {
-  final str = error.toString();
-  if (str.contains('SocketException') ||
-      str.contains('Failed host lookup') ||
-      str.contains('ClientException') ||
-      str.contains('HandshakeException') ||
-      str.contains('TimeoutException') ||
-      str.contains('NetworkImage') ||
-      str.contains('No address associated with hostname')) {
-    return 'No internet connection. Please check your network and try again.';
-  }
-  if (str.contains('HTTP 503') ||
-      str.contains('503 Service') ||
-      str.contains('connection pool')) {
-    return 'Server is temporarily busy. Your data is saved locally and will sync automatically.';
-  }
-  if (error is AuthException || error is AuthApiException) {
-    final dynamic err = error;
-    final code = (err.code as String?) ?? '';
-    final status = (err.statusCode as String?) ?? '';
-    final msg = (err.message as String?) ?? str;
-
-    if (code == 'over_email_send_rate_limit' ||
-        status == '429' ||
-        str.contains('429') ||
-        str.contains('rate limit') ||
-        str.contains('Rate limit exceeded') ||
-        str.contains('too_many_requests')) {
-      return "We've temporarily limited this request for security. Please wait a little while and try again.";
-    }
-    if (code == 'invalid_credentials' ||
-        code == 'invalid_grant' ||
-        msg.contains('Invalid login credentials')) {
-      return 'Invalid email or password. Please check your credentials.';
-    }
-    if (code == 'user_already_exists' ||
-        code == 'email_exists' ||
-        msg.contains('User already registered')) {
-      return 'An account with this email already exists. Please sign in instead.';
-    }
-    if (msg.isNotEmpty) return msg;
-  }
-  var cleaned = str;
-  if (cleaned.startsWith('Exception: ')) cleaned = cleaned.substring(11);
-  if (cleaned.startsWith('AuthException: ')) cleaned = cleaned.substring(15);
-  if (cleaned.startsWith('AuthApiException: ')) cleaned = cleaned.substring(18);
-  if (cleaned.startsWith('StateError: ')) cleaned = cleaned.substring(12);
-  if (cleaned.startsWith('ArgumentError: ')) cleaned = cleaned.substring(15);
-  if (cleaned.contains('\n')) cleaned = cleaned.split('\n').first;
-  if (cleaned.length > 120) cleaned = '${cleaned.substring(0, 117)}...';
-
-  if (fallbackPrefix != null && fallbackPrefix.isNotEmpty) {
-    return '$fallbackPrefix: $cleaned';
-  }
-  return cleaned;
+String _cleanErrorMessage(
+  Object error, [
+  String? fallbackPrefix,
+  String? operation,
+]) {
+  return AppErrorHandler.userMessage(
+    error,
+    fallbackPrefix: fallbackPrefix,
+    operation: operation,
+    report: true,
+  );
 }
 
 Future<bool> _showDiscardChangesDialog(BuildContext context) async {

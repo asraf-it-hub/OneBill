@@ -191,7 +191,8 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => _OverdueInvoicesSheet(businessId: bId),
+      builder: (_) =>
+          _OverdueInvoicesSheet(businessId: bId, isOverdueOnly: true),
     );
   }
 
@@ -252,6 +253,65 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
     }
   }
 
+  void _shareInvoiceFromNotification(
+    String invoiceId, [
+    String? businessId,
+  ]) async {
+    if (!mounted) return;
+    final bId = businessId ?? widget.session.activeBusinessId;
+    if (bId == null) return;
+    if (businessId != null && businessId != widget.session.activeBusinessId) {
+      await ref
+          .read(businessRepositoryProvider)
+          .switchBusiness(sessionId: widget.session.id, businessId: businessId);
+    }
+    final db = ref.read(databaseProvider);
+    final inv = await (db.select(
+      db.invoices,
+    )..where((i) => i.id.equals(invoiceId))).getSingleOrNull();
+    if (inv == null || inv.deletedAt != null) {
+      if (mounted) {
+        AppToast.showError(context, _tr(context, 'Invoice no longer exists'));
+      }
+      return;
+    }
+    try {
+      final biz = await (db.select(
+        db.businesses,
+      )..where((b) => b.id.equals(bId))).getSingle();
+      final cust = await (db.select(
+        db.customers,
+      )..where((c) => c.id.equals(inv.customerId))).getSingle();
+      final items = await (db.select(
+        db.invoiceItems,
+      )..where((it) => it.invoiceId.equals(inv.id))).get();
+      final pdfBytes = await ref.read(pdfInvoiceServiceProvider).generate(
+        business: biz,
+        customer: cust,
+        invoice: inv,
+        items: items,
+      );
+      final dir = await getTemporaryDirectory();
+      final fileName = InvoiceFileNameService.generate(
+        businessName: biz.name,
+        customerName: cust.name,
+        invoiceNumber: inv.invoiceNumber,
+      );
+      final file = File('${dir.path}/$fileName');
+      await file.writeAsBytes(pdfBytes, flush: true);
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path, mimeType: 'application/pdf')],
+          subject: 'Invoice ${inv.invoiceNumber}',
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        _openInvoiceDetails(invoiceId, bId);
+      }
+    }
+  }
+
   void _openCustomerDetails(String customerId, [String? businessId]) async {
     if (!mounted) return;
     final bId = businessId ?? widget.session.activeBusinessId;
@@ -293,16 +353,32 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
       final customerId = data['customerId'] as String?;
       final businessId = data['businessId'] as String?;
 
+      if (action == 'test' || action == 'action_test') {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(_tr(context, 'Notifications are working!'))),
+          );
+        }
+        return;
+      }
+
+      if (action == NotificationActionKeys.remindLater && invoiceId != null) {
+        ref.read(notificationServiceProvider).snoozeInvoiceReminder(invoiceId);
+        return;
+      }
+
       if (action == 'view_overdue' ||
           (action == NotificationActionKeys.viewInvoice && invoiceId == null)) {
         _openOverdueSheet(businessId);
       } else if (invoiceId != null &&
+          (action == NotificationActionKeys.shareInvoice ||
+              action == 'share_invoice')) {
+        _shareInvoiceFromNotification(invoiceId, businessId);
+      } else if (invoiceId != null &&
           (action == NotificationActionKeys.viewInvoice ||
               action == NotificationActionKeys.viewPayment ||
-              action == NotificationActionKeys.shareInvoice ||
               action == 'view_invoice' ||
-              action == 'view_payment' ||
-              action == 'share_invoice')) {
+              action == 'view_payment')) {
         _openInvoiceDetails(invoiceId, businessId);
       } else if (customerId != null &&
           (action == NotificationActionKeys.viewCustomer ||
@@ -440,6 +516,13 @@ class _HomeScreenState extends ConsumerState<_HomeScreen>
       _cachedLockTimeout = timeout;
       if (enabled && (lockIfEnabled || !_locked)) _locked = true;
     });
+    if (!enabled && _pendingNotificationPayload != null) {
+      final pending = _pendingNotificationPayload!;
+      _pendingNotificationPayload = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _handleNotificationPayload(pending.$1, pending.$2);
+      });
+    }
     if (enabled &&
         biometric &&
         mounted &&

@@ -12,6 +12,13 @@ import '../../../core/localization/app_localizations.dart';
 import 'notification_constants.dart';
 import 'notification_repository.dart';
 
+@pragma('vm:entry-point')
+void _onDidReceiveBackgroundNotificationResponse(
+  NotificationResponse response,
+) {
+  // Background-only actions (showsUserInterface: false) entry point.
+}
+
 class NotificationService {
   final AppDatabase _db;
   final NotificationRepository _repository;
@@ -133,6 +140,8 @@ class NotificationService {
             onNotificationSelect!(payload, actionId);
           }
         },
+        onDidReceiveBackgroundNotificationResponse:
+            _onDidReceiveBackgroundNotificationResponse,
       );
 
       await _createNotificationChannels();
@@ -525,6 +534,11 @@ class NotificationService {
                   trLang('View Invoice', lang),
                   showsUserInterface: true,
                 ),
+                AndroidNotificationAction(
+                  NotificationActionKeys.remindLater,
+                  trLang('Remind later', lang),
+                  showsUserInterface: true,
+                ),
               ],
             ),
           ),
@@ -609,6 +623,11 @@ class NotificationService {
               AndroidNotificationAction(
                 NotificationActionKeys.viewInvoice,
                 trLang('View Invoice', lang),
+                showsUserInterface: true,
+              ),
+              AndroidNotificationAction(
+                NotificationActionKeys.remindLater,
+                trLang('Remind later', lang),
                 showsUserInterface: true,
               ),
             ],
@@ -1347,6 +1366,11 @@ class NotificationService {
                 trLang('View Invoice', lang),
                 showsUserInterface: true,
               ),
+              AndroidNotificationAction(
+                NotificationActionKeys.remindLater,
+                trLang('Remind later', lang),
+                showsUserInterface: true,
+              ),
             ],
           ),
         ),
@@ -1420,6 +1444,11 @@ class NotificationService {
                 trLang('View Invoice', lang),
                 showsUserInterface: true,
               ),
+              AndroidNotificationAction(
+                NotificationActionKeys.remindLater,
+                trLang('Remind later', lang),
+                showsUserInterface: true,
+              ),
             ],
           ),
         ),
@@ -1470,7 +1499,7 @@ class NotificationService {
               channelName: 'Payment & Invoice Reminders',
               actions: [
                 AndroidNotificationAction(
-                  NotificationActionKeys.viewInvoice,
+                  'action_test',
                   notifAction,
                   showsUserInterface: true,
                 ),
